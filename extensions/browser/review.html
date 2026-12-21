@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Checkpoint</title>
+    <style>
+      body {
+        width: 420px;
+        background: #14161e;
+        color: #f2f4fa;
+        font: 14px/1.5 system-ui;
+        margin: 16px;
+      }
+      button,
+      input {
+        background: #242836;
+        color: inherit;
+        border: 1px solid #47495a;
+        border-radius: 6px;
+        padding: 8px;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:hover {
+        background: #564bba;
+      }
+      label {
+        display: block;
+        padding: 6px 0;
+        overflow-wrap: anywhere;
+      }
+      small {
+        display: block;
+        color: #bdc0d1;
+      }
+      #items {
+        max-height: 300px;
+        overflow: auto;
+      }
+      #exclude {
+        width: 95%;
+      }
+      h2 {
+        font-size: 17px;
+      }
+    </style>
+  </head>
+  <body>
+    <h2>Checkpoint · Browser tabs</h2>
+    <p>
+      Review regular windows. Query strings and fragments are removed. Check
+      titles and paths for private information.
+    </p>
+    <label>Excluded hosts, separated by commas<input id="exclude" /></label>
+    <button id="preview">Review open tabs</button>
+    <button id="restore">Review restore</button>
+    <button id="toggle">Select all</button>
+    <div id="items"></div>
+    <p role="status" id="status"></p>
+    <button id="confirm" disabled>Send selection</button>
+    <script src="review.js"></script>
+  </body>
+</html>

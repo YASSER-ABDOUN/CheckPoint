@@ -1,0 +1,16 @@
+# Checkpoint
+
+- [x] Foundation, project model, SQLite, protected local saves and independent slot histories
+- [x] Implement Windows capture and restore, selective preview and per-item results
+- [x] Desktop navigation, history, onboarding, preferences and localized layouts
+- [x] Implement optional browser and VS Code companion sources
+- [x] Add protected transfer, retention, privacy rules and automated tests
+- [ ] Complete Windows integration matrix and signed distribution review
+
+## Before public release
+
+- Exercise unpacked Chrome, Edge and VS Code extensions across supported versions and user profiles. Verify native messaging with real browser permissions and Git worktrees.
+- Review local launch trust, publisher identity, document policies, exclusion matching, account isolation and independent security testing. Add supported Windows Hello gating if practical.
+- Test Windows 11, multi-monitor DPI, high contrast, shortcut conflicts, crash recovery, low disk space, accessibility and localization with native speakers.
+- Benchmark startup and memory on the target older laptop. Page large libraries, lazy-load encrypted images, measure change detection costs and improve corruption recovery.
+- Complete installer upgrade and removal validation, third-party notices, signing and release licensing. Keep release blocked until the remaining checks pass.

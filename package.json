@@ -1,0 +1,41 @@
+{
+  "name": "checkpoint",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "tauri": "tauri",
+    "test": "vitest run",
+    "lint": "eslint src",
+    "format": "prettier --write src extensions"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@fontsource-variable/inter": "^5",
+    "@fontsource-variable/jetbrains-mono": "^5",
+    "react": "^19",
+    "react-dom": "^19",
+    "lucide-react": "^0.577.0",
+    "motion": "^12",
+    "zustand": "^5"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@vitejs/plugin-react": "^5.1.4",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8",
+    "tailwindcss": "^4",
+    "@tailwindcss/vite": "^4",
+    "vitest": "^4.0.0",
+    "jsdom": "^27",
+    "@testing-library/react": "^16",
+    "eslint": "^9",
+    "typescript-eslint": "^8",
+    "prettier": "^3",
+    "playwright-core": "^1.58.0"
+  }
+}

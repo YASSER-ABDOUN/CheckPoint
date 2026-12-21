@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Checkpoint | دليل الاستخدام</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f6fc;color:#22263a;font:17px/1.9 "Segoe UI",Tahoma,Arial,sans-serif}main{max-width:820px;padding:24px;margin:auto}header{background:#222044;color:white;padding:28px;border-radius:16px}h1,h2,h3,p{margin:0 0 .6em}h1{font-size:1.7em}h2{font-size:1.32em;color:#413590}h3{font-size:1.08em}section{padding:22px 0 12px;border-bottom:1px solid #d6d8e5}nav{display:flex;flex-wrap:wrap;gap:8px 18px;padding:15px 0}a{color:#4636aa;text-underline-offset:4px}ul,ol{padding-inline-start:1.6em;margin:0 0 12px}li{margin-bottom:6px}aside{background:#ebe9fc;border-inline-start:4px solid #6556c4;padding:12px 18px;margin:12px 0}code,kbd,bdi[dir=ltr]{direction:ltr;unicode-bidi:isolate;font-size:.91em;overflow-wrap:anywhere}code{display:block;text-align:left}kbd{font-family:Consolas,monospace;padding:2px 6px;background:white;border:1px solid #c6c9da;border-radius:4px;white-space:nowrap}table{border-collapse:collapse;width:100%}th,td{text-align:start;padding:6px;border-bottom:1px solid #ddd}header p{color:#dad8ff}footer{font-size:.9em;padding:16px 0}@media print{body,header{background:white;color:black}header p{color:black}nav{display:none}main{padding:0}h2,h3{break-after:avoid}li,aside,tr{break-inside:avoid}section{padding-top:10px}}
+</style>
+</head>
+<body><main>
+<header><h1>دليل استخدام <bdi>Checkpoint</bdi></h1>
+<p>ويندوز 10 و11 · الإصدار التجريبي <bdi>0.1.0</bdi></p>
+احفظ ترتيب مساحة عملك، واكتب أين توقفت، ثم اختر ما تريد فتحه عند العودة.</header>
+<nav aria-label="فهرس الدليل"><a href="#start">البداية</a><a href="#save">أول حفظ</a><a href="#restore">الاستعادة</a><a href="#manage">الخانات</a><a href="#auto">الحفظ التلقائي</a><a href="#addons">الإضافات</a><a href="#keys">الاختصارات</a><a href="#help">حل المشكلات</a></nav>
+<aside><strong>احفظ ملفاتك أولًا.</strong> اضغط <kbd>Ctrl + S</kbd> داخل كل محرر. يحتفظ التطبيق بمسارات الملفات والمجلدات وملاحظاتك، ولا ينسخ محتوى الملفات أو يحفظ ذاكرة الحاسوب. إذا حذفت الملف الأصلي فلن تسترجع محتواه من نقطة الحفظ.</aside>
+<section id="start"><h2>١. شغّل التطبيق واختر العربية</h2>
+<p>على جهازك، افتح هذا الملف بنقرتين. اترك ملف <bdi>WebView2Loader.dll</bdi> بجانبه.</p>
+<code>C:\Users\Admin\Desktop\CheckPoint\src-tauri\target\release\checkpoint.exe</code>
+<p>إذا ظهرت شاشة الترحيب، اضغط <bdi>Skip</bdi> للوصول إلى الرئيسية. افتح <bdi>Settings</bdi> ثم <bdi>General</bdi>. من <bdi>Language</bdi> اختر «العربية» واضغط <bdi>Apply</bdi>. سيظهر الشريط الجانبي على اليمين.</p>
+<p><strong>المشروع</strong> يجمع جلسات مرتبطة بموضوع واحد، مثل «مذكرة التخرج». <strong>الخانة</strong> مكان مستقل للحفظ داخل المشروع. <strong>نقطة الحفظ</strong> هي تفاصيل الجلسة التي وضعتها في الخانة.</p></section>
+<section id="save"><h2>٢. جرّب أول نقطة حفظ خلال دقائق</h2>
+<ol>
+<li>افتح مجلدًا في مستكشف الملفات، وافتح ملفًا نصيًا في المفكرة واحفظه. اختر ملفات تجريبية في المرة الأولى.</li>
+<li>من الرئيسية اضغط <strong>إنشاء مشروع</strong>، واكتب «مذكرة التخرج» ثم اضغط <strong>حفظ</strong>. يمكنك أيضًا استعمال المشروع الشخصي الموجود مسبقًا.</li>
+<li>اضغط اسم المشروع في الشريط الجانبي. اختر <strong>احفظ مساحة العمل هنا</strong> في الخانة 01.</li>
+<li>في معاينة الالتقاط، راجع التطبيقات والمجلدات وأزل علامة الاختيار من أي عنصر خاص. اضغط <strong>تحديث</strong> إن فتحت نافذة أخرى. لإعادة فتح ملف محدد، اضغط <strong>+ مستندات</strong> واختر الملف بنفسك. اختيار المفكرة وحدها قد يفتح التطبيق دون الملف.</li>
+<li>اضغط <strong>التالي</strong>، وأدخل اسم الجلسة. يمكنك ملء الحقول الاختيارية بهذا الشكل.</li>
+</ol>
+<aside><strong>الاسم</strong> — الفصل الأول، مراجعة المقدمة<br>
+<strong>على ماذا كنت تعمل؟</strong> — ترتيب مراجع المقدمة.<br>
+<strong>أين توقفت؟</strong> — انتهيت من مراجعة الصفحة الخامسة.<br>
+<strong>ما الخطوة التالية؟</strong> — أراجع الصفحة السادسة وأضيف المرجع الناقص.<br>
+<strong>العوائق</strong> — أحتاج تاريخ نشر المقال.</aside>
+<p>اضغط <strong>حفظ</strong> وانتظر ظهور «تم الحفظ بنجاح». اختر <strong>عرض التفاصيل</strong> لتتأكد من ظهور الملف والمجلد. جرّب حفظ جلسة ثانية في الخانة 02 كي تبقى الأولى مستقلة.</p></section>
+<section id="restore"><h2>٣. ارجع إلى عملك</h2>
+<ol><li>من <strong>الرئيسية</strong> ستجد آخر جلسة تحت <strong>متابعة العمل</strong>. لجلسة أقدم افتح مشروعك واختر الخانة المطلوبة.</li>
+<li>اضغط على اسم الجلسة لقراءة <strong>أين توقفت؟</strong> وملاحظاتك والخطوة التالية.</li>
+<li>اضغط <strong>استعادة</strong>. في أول تجربة اختر <strong>المستندات والمجلدات</strong>. أو اختر <strong>استعادة انتقائية</strong> وحدّد العناصر بنفسك.</li>
+<li>راجع المسارات قبل التأكيد. إذا نُقل ملف، استعمل <strong>تحديد الموقع</strong> إن ظهر، أو أزل علامة الاختيار عنه. اضغط <strong>استعادة</strong> ثم أكّد عند الطلب.</li>
+<li>اقرأ تقرير الاستعادة. يمكنك إعادة محاولة العناصر المتعذرة. يوقف الإلغاء ما تبقى من الطلبات ويترك النوافذ المفتوحة كما هي.</li></ol>
+<p>تُحاول الاستعادة الكاملة فتح العناصر المدعومة وإعادة مواضع النوافذ. بعض التطبيقات تتحكم بنفسها في النافذة أو المستند الذي يظهر عند تشغيلها.</p></section>
+<section id="manage"><h2>٤. نظّم الخانات واحمِ الجلسات المهمة</h2>
+<p>لكل مشروع 10 خانات يدوية في البداية. اضغط <strong>إضافة خانة</strong> عند الحاجة. من زر النقاط الثلاث <bdi>⋯</bdi> على بطاقة الجلسة يمكنك اختيار ما يلي.</p>
+<ul><li><strong>تكرار</strong> لإنشاء نسخة مستقلة، أو <strong>استبدال</strong> لتحديث الخانة مع الاحتفاظ بإصدار سابق بحسب إعدادات الاحتفاظ.</li>
+<li><strong>حماية</strong> لمنع التعديل أو الحذف حتى تختار «إلغاء الحماية». أما <strong>تثبيت</strong> فيرفع الجلسة في القائمة. النجمة تضيفها إلى المفضلة.</li>
+<li><strong>الإصدارات</strong> لمراجعة جلسة سابقة واسترجاعها في خانة جديدة. هذه إصدارات لبيانات الجلسة فقط.</li>
+<li>لاسترجاع جلسة نقلتها إلى المهملات، افتح <strong>المحذوفة مؤخرًا</strong> ثم اضغط <strong>استرجاع</strong>. قد تتغير الخانة إذا استُخدمت من جديد.</li></ul></section>
+<section id="auto"><h2>٥. اختر طريقة الحفظ</h2>
+<p><strong>يدوي</strong> — استعمله عند نهاية مرحلة مهمة، خصوصًا عندما تريد إضافة ملاحظات ومراجعة العناصر.</p>
+<p><strong>سريع</strong> — افتح الإعدادات ثم الالتقاط. اختر الفئات المطلوبة، وفعّل «اعتماد هذه الفئات للحفظ السريع والتلقائي»، ثم اضغط «تطبيق». اختر المشروع واضغط <kbd>Ctrl + Alt + S</kbd>.</p>
+<p><strong>تلقائي</strong> — بعد اعتماد الفئات افتح الإعدادات ثم الحفظ التلقائي. اختر المشروع وحدد مثلًا 15 دقيقة ثم اضغط «تطبيق». للتعطيل اختر «إيقاف». يجب أن يبقى التطبيق قيد التشغيل. يمكنك تفعيل «التصغير إلى شريط النظام» عند الإغلاق.</p>
+<aside>للحفظ السريع والتلقائي سجلان منفصلان عن الخانات اليدوية. تُحذف الجلسات القديمة غير المحمية وفق حدود الاحتفاظ. لا تعتمد على الحفظ التلقائي لحفظ التعديلات داخل برامجك.</aside></section>
+<section id="addons"><h2>٦. احفظ التبويبات وملفات البرمجة</h2>
+<p>هذه خطوة اختيارية. التطبيق يعمل بدونها. اختيار نافذة المتصفح وحدها لا يسجل قائمة الصفحات المفتوحة.</p>
+<h3>Chrome وEdge</h3>
+<ol><li>افتح <bdi dir="ltr">chrome://extensions</bdi> أو <bdi dir="ltr">edge://extensions</bdi>، فعّل وضع المطوّر، واختر <bdi>Load unpacked</bdi> ثم مجلد الإضافة أدناه.<code>C:\Users\Admin\Desktop\CheckPoint\extensions\browser</code></li>
+<li>انسخ معرّف الإضافة. في <strong>التكاملات</strong> داخل التطبيق اختر المتصفح، ألصق المعرّف واضغط <strong>تسجيل</strong>. فعّل «تبويبات» واضغط «تطبيق».</li>
+<li>من نافذة الإضافة اضغط <bdi>Review open tabs</bdi>، حدّد الصفحات الآمنة ثم <bdi>Send selection</bdi>. خلال 15 دقيقة افتح معاينة الالتقاط في التطبيق واضغط «تحديث».</li>
+<li>للاستعادة العادية يفتح ويندوز الروابط في المتصفح الافتراضي. لاستعادة تنظيم النوافذ والمجموعات، فعّل خيار إضافة المتصفح في معاينة الاستعادة. خلال 10 دقائق افتح الإضافة واختر <bdi>Review restore</bdi>، ثم حدّد التبويبات وافتحها.</li></ol>
+<p>تُستبعد الجلسات الخاصة وتُزال معاملات الروابط، لذلك قد لا تعود بعض نتائج البحث أو الصفحات إلى موضعها السابق.</p>
+<h3>VS Code</h3>
+<ol><li>انسخ مجلد <bdi dir="ltr">extensions\vscode</bdi> كاملًا من مجلد المشروع إلى المسار التالي، بحيث تجد <bdi>package.json</bdi> مباشرة داخله.<code>%USERPROFILE%\.vscode\extensions\checkpoint-local.checkpoint-local-0.1.0</code></li>
+<li>أعد تحميل المحرّر. في إعدادات المستخدم ضع المسار الكامل لملف التطبيق في <bdi>Checkpoint: Executable</bdi>. في إعدادات الالتقاط داخل التطبيق فعّل «محررات VS Code» واضغط «تطبيق».</li>
+<li>احفظ التغييرات في المحرر. في مشروع موثوق، اضغط <kbd>Ctrl + Shift + P</kbd> واختر <bdi>Checkpoint: Review and send workspace</bdi>. راجع الملفات ثم حدّث معاينة الالتقاط خلال 15 دقيقة.</li>
+<li>بعد اختيار المحررات في استعادة الجلسة، نفّذ <bdi>Checkpoint: Review and restore editors</bdi> داخل المحرر خلال 10 دقائق وحدّد الملفات التي تريد فتحها.</li></ol>
+<p>اختُبر تبادل الرسائل ببيانات تجريبية. ما زال التشغيل الكامل من واجهات الإضافات يحتاج إلى تحقق، وقد تختلف استعادة موضع المؤشر والتمرير بين الملفات.</p></section>
+<section id="keys"><h2>٧. الاختصارات الافتراضية داخل التطبيق</h2>
+<table><thead><tr><th>الأمر</th><th>الاختصار</th></tr></thead><tbody>
+<tr><td>نقطة حفظ جديدة</td><td><kbd>Ctrl + Shift + S</kbd></td></tr>
+<tr><td>حفظ سريع</td><td><kbd>Ctrl + Alt + S</kbd></td></tr>
+<tr><td>معاينة استعادة آخر جلسة</td><td><kbd>Ctrl + Shift + R</kbd></td></tr>
+<tr><td>إنشاء مشروع</td><td><kbd>Ctrl + N</kbd></td></tr>
+<tr><td>البحث</td><td><kbd>Ctrl + F</kbd></td></tr>
+<tr><td>لوحة الأوامر</td><td><kbd>Ctrl + K</kbd></td></tr>
+<tr><td>إغلاق نافذة حوار</td><td><kbd>Esc</kbd></td></tr>
+</tbody></table><p>لتغييرها أو تفعيلها خارج نافذة التطبيق، افتح الإعدادات ثم الاختصارات.</p></section>
+<section id="help"><h2>٨. الخصوصية وحل المشكلات</h2>
+<ul><li><strong>نافذة لا تظهر في المعاينة؟</strong> تأكد أنها ظاهرة، وأن فئتها مفعلة وغير مستبعدة، ثم اضغط «تحديث». بعض النوافذ المحمية أو غير المدعومة لن تظهر.</li>
+<li><strong>تريد إخفاء عناصر خاصة؟</strong> من الإعدادات ثم الخصوصية أضف اسم التطبيق أو الموقع أو جزءًا من المسار، كل واحد في سطر. الاستثناءات تخص الحفظ اللاحق. راجع الجلسات القديمة بشكل منفصل.</li>
+<li><strong>تحتاج نسخة احتياطية؟</strong> افتح الإعدادات ثم التخزين واختر «إنشاء نسخة احتياطية». قاعدة البيانات محمية بحساب ويندوز الأصلي. احفظ ملفات مشروعك نفسها في نسخة احتياطية مستقلة.</li>
+<li><strong>تنتقل إلى جهاز آخر؟</strong> من قائمة الجلسة اختر «تصدير» وحدد عبارة مرور من 12 حرفًا على الأقل. احتفظ بها بأمان. على الجهاز الآخر استعمل «استيراد» وراجع المحتويات وأعد ربط الملفات والتطبيقات المحلية. انقل ملفاتك الأصلية بصورة منفصلة.</li>
+<li><strong>التطبيق لا يفتح؟</strong> إن استعملت النسخة المحمولة، فك ضغط المجلد كاملًا وتأكد من وجود <bdi>WebView2Loader.dll</bdi> بجوار التطبيق وتثبيت <bdi>Microsoft Edge WebView2 Runtime</bdi>.</li></ul></section>
+<footer>يمكنك فتح هذا الدليل دون إنترنت. للطباعة أو الحفظ بصيغة PDF اضغط <kbd>Ctrl + P</kbd> في المتصفح.</footer>
+</main></body></html>

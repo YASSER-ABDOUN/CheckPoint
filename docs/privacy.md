@@ -1,0 +1,7 @@
+# Privacy
+
+Manual preview queries visible windows with limited process access. Window titles are checked in memory to skip known private or sensitive windows. The app stores application names, executable records, layout and selected references. Scanning may cache protected executable records even when a preview is cancelled. No command lines, keystrokes, page bodies, terminal history, environment snapshots or document contents are collected. Screenshots can contain visible confidential content. They require explicit selection and preview. Review them carefully.
+
+Exclusion fragments are case-insensitive. They affect future capture, not existing saves, previous versions or exports. Excluding a folder by path cannot identify every app showing that folder. Disable screenshots and avoid quick or automatic capture where privacy is uncertain. Explicit companion selections can include sensitive titles, paths or Git names. URLs lose queries and fragments and certain paths are rejected. Filtering cannot identify every secret. Use site exclusions and review before sending.
+
+The integration inbox is ignored after 15 minutes and restore requests after 10 minutes. Expiry does not guarantee immediate physical erasure. Clear the inbox or disable the integration. Clearing local data resets the database and startup preference, but does not erase exports, backups, companion installation, or external application state. Original project files are never deleted. No cloud service, account, analytics or background upload is required.

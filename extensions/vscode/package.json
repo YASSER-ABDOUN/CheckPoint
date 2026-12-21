@@ -1,0 +1,37 @@
+{
+  "name": "checkpoint-local",
+  "displayName": "Checkpoint",
+  "publisher": "checkpoint-local",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "checkpoint.capture",
+        "title": "Checkpoint: Review and send workspace"
+      },
+      {
+        "command": "checkpoint.restore",
+        "title": "Checkpoint: Review and restore editors"
+      }
+    ],
+    "configuration": {
+      "title": "Checkpoint",
+      "properties": {
+        "checkpoint.executable": {
+          "type": "string",
+          "scope": "machine",
+          "description": "Absolute path to your trusted Checkpoint.exe. User settings only."
+        }
+      }
+    }
+  }
+}

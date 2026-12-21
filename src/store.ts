@@ -1,0 +1,249 @@
+import { create } from "zustand";
+import { t } from "./locale";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  draft,
+  type Save,
+  type Project,
+  type Library,
+  type Prefs,
+  type Item,
+} from "./model";
+export const pages = [
+  "Home",
+  "All Checkpoints",
+  "Projects",
+  "Favorites",
+  "Timeline",
+  "Recently Deleted",
+  "Integrations",
+  "Settings",
+  "Help",
+  "Privacy",
+] as const;
+export type Page = (typeof pages)[number];
+type Dialog =
+  | "capture"
+  | "selective"
+  | "details"
+  | "edit"
+  | "project"
+  | "restore"
+  | "compare"
+  | "palette"
+  | "import"
+  | "export"
+  | "welcome"
+  | "saved"
+  | "versions";
+type State = {
+  lib?: Library;
+  page: Page;
+  query: string;
+  project: string;
+  dialog?: Dialog;
+  save?: Save;
+  editProject?: Project;
+  note: string;
+  error: string;
+  busy: boolean;
+  ask?: { message: string; resolve: (v: boolean) => void };
+};
+export const useApp = create<State>(() => ({
+  page: "Home",
+  query: "",
+  project: "",
+  note: "",
+  error: "",
+  busy: false,
+}));
+export const set = useApp.setState,
+  get = useApp.getState;
+export function api<T = void>(op: string, data: object = {}): Promise<T> {
+  return invoke("request", { request: { op, ...data } });
+}
+export async function refresh() {
+  const lib = await api<Library>("library");
+  set({ lib });
+  return lib;
+}
+export function current() {
+  const { lib, project } = get();
+  const ps = lib!.projects;
+  return (
+    ps.find((p) => p.id === (project || lib!.prefs.project) && !p.archived) ??
+    ps.find((p) => !p.archived) ??
+    ps[0]
+  );
+}
+export function go(page: Page, project = "") {
+  set({ page, project, query: "", dialog: undefined, error: "" });
+}
+export function modal(dialog?: Dialog, save?: Save, editProject?: Project) {
+  set({ dialog, save, editProject, error: "" });
+}
+export function ask(message: string) {
+  return new Promise<boolean>((resolve) => set({ ask: { message, resolve } }));
+}
+let timer = 0;
+export function toast(note: string) {
+  set({ note });
+  clearTimeout(timer);
+  timer = window.setTimeout(() => set({ note: "" }), 3600);
+}
+export function fail(e: unknown) {
+  if (String(e) !== "Cancelled")
+    set({
+      error:
+        typeof e === "string" && e.length < 180 && !e.includes("invalid args")
+          ? e
+          : "Operation failed. Check permissions and storage.",
+    });
+}
+export async function run(fn: () => Promise<unknown>) {
+  try {
+    await fn();
+  } catch (e) {
+    fail(e);
+  }
+}
+export async function mutate(op: string, data: object = {}, message = "") {
+  const id = await api<string>(op, data);
+  await refresh();
+  if (message) toast(message);
+  return id;
+}
+export async function preference(patch: Partial<Prefs>) {
+  await mutate("preferences", { prefs: { ...get().lib!.prefs, ...patch } });
+}
+export function newSave(p = current().id, slot = 0) {
+  modal("capture", draft(p, slot));
+}
+export function visible(lib: Library) {
+  return lib.saves.filter(
+    (s) =>
+      !s.deleted && !lib.projects.find((p) => p.id === s.project)?.archived,
+  );
+}
+export async function rolling(kind: "quick" | "auto", project = current().id) {
+  if (get().busy) {
+    if (kind === "quick") toast("Working…");
+    return;
+  }
+  const { prefs } = get().lib!;
+  if (!prefs.approved) {
+    go("Settings");
+    toast("Approve capture preferences first");
+    return;
+  }
+  set({ busy: true });
+  try {
+    const { items, git } = await api<{ items: Item[]; git: string }>("scan", {
+      project,
+    });
+    if (!items.length) {
+      if (kind === "quick") toast("No supported items");
+      return;
+    }
+    const save = draft(project);
+    save.kind = kind;
+    save.items = items;
+    save.details.git = git;
+    save.details.name =
+      (kind === "quick" ? "Quick save" : "Auto save") +
+      " · " +
+      new Date().toLocaleString(prefs.lang);
+    await mutate(
+      "create",
+      { save },
+      kind === "quick" ? "Checkpoint saved successfully" : "",
+    );
+  } finally {
+    set({ busy: false });
+  }
+}
+export function action(a: string) {
+  if (get().ask || get().dialog) return;
+  const lib = get().lib;
+  if (!lib) return;
+  const last = visible(lib)[0];
+  switch (a) {
+    case "new":
+      newSave();
+      break;
+    case "quick":
+      void run(() => rolling("quick"));
+      break;
+    case "last":
+      if (last) modal("restore", last);
+      else go("All Checkpoints");
+      break;
+    case "palette":
+      modal("palette");
+      break;
+    case "search":
+      document.querySelector<HTMLInputElement>("#search")?.focus();
+      break;
+    case "project":
+      modal("project");
+      break;
+    case "all":
+      go("All Checkpoints");
+      break;
+    case "pause":
+      void run(() => preference({ paused: !lib.prefs.paused }));
+      break;
+    case "settings":
+      go("Settings");
+      break;
+  }
+}
+export const operations = [
+  "new",
+  "quick",
+  "last",
+  "palette",
+  "search",
+  "project",
+];
+export async function saveAction(s: Save, op: string) {
+  if (
+    ["Trash", "Unlock", "Overwrite"].includes(op) &&
+    !(await ask(t(op) + " · " + s.details.name + "?"))
+  )
+    return;
+  if (op === "Overwrite") {
+    modal("capture", s);
+    return;
+  }
+  if (op === "Duplicate") {
+    const copy = {
+      ...s,
+      id: "",
+      slot: 0,
+      kind: "manual",
+      details: {
+        ...s.details,
+        name: s.details.name + " (2)",
+        protected: false,
+      },
+    };
+    await mutate("create", { save: copy }, "Checkpoint saved successfully");
+    modal();
+    return;
+  }
+  if (["Trash", "Recover", "Unlock"].includes(op)) {
+    await mutate(op.toLowerCase(), { id: s.id });
+    modal();
+    return;
+  }
+  const details = { ...s.details };
+  const key = op as "favorite" | "protected" | "pinned";
+  details[key] = !details[key];
+  await mutate("edit", { id: s.id, details, updated: s.updated });
+  if (get().dialog)
+    modal(
+      "details",
+      get().lib?.saves.find((x) => x.id === s.id),
+    );
+}
