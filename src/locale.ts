@@ -1,5 +1,5 @@
 import { get } from "./store";
-import { strings } from "./strings";
+import { strings, english } from "./strings";
 strings.Availability = ["Disponibilité", "التوفر"];
 strings["Choose a local path"] = [
   "Choisissez un chemin local",
@@ -33,6 +33,6 @@ strings["Folder"] = ["Dossier", "مجلد"];
 export function t(label: string) {
   const lang = get().lib?.prefs.lang;
   return lang === "en" || !lang
-    ? label
+    ? (english[label] ?? label)
     : (strings[label]?.[lang === "ar" ? 1 : 0] ?? label);
 }

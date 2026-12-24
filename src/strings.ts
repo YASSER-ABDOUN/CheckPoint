@@ -334,3 +334,298 @@ export const strings: Record<string, string[]> = {
   "Reused window": ["Fenêtre réutilisée", "أُعيد استخدام النافذة"],
   "Already open": ["Déjà ouvert", "مفتوح بالفعل"],
 };
+
+Object.assign(strings, {
+  Assistant: ["Assistant", "المساعد"],
+  Diagnostics: ["Diagnostic", "التشخيص"],
+  "Quick search": ["Recherche rapide", "بحث سريع"],
+  Forward: ["Avancer", "للأمام"],
+  Health: ["État", "الجاهزية"],
+  Resources: ["Ressources", "الموارد"],
+  "Run health check": ["Vérifier les ressources", "فحص الموارد"],
+  "Load more": ["Afficher la suite", "عرض المزيد"],
+  Details: ["Détails", "التفاصيل"],
+  "Needs attention": ["À vérifier", "تحتاج مراجعة"],
+  Ready: ["Prêt", "جاهز"],
+  "Recent checkpoints": ["Points récents", "النقاط الأخيرة"],
+  "Capture scope": ["Périmètre de capture", "نطاق الالتقاط"],
+  project: ["Projet uniquement", "المشروع فقط"],
+  workspace: ["Tout l’espace", "مساحة العمل كلها"],
+  applications: ["Applications choisies", "تطبيقات محددة"],
+  custom: ["Sélection manuelle", "تحديد يدوي"],
+  roots: [
+    "Dossiers supplémentaires, un par ligne",
+    "مجلدات إضافية، كل مسار في سطر",
+  ],
+  apps: [
+    "Noms des exécutables, un par ligne",
+    "أسماء التطبيقات مع exe، اسم لكل سطر",
+  ],
+  domains: ["Domaines, un par ligne", "النطاقات، كل نطاق في سطر"],
+  exclude: [
+    "Exclusions du projet, une par ligne",
+    "استثناءات المشروع، كل عنصر في سطر",
+  ],
+  "Scope help": [
+    "Les dossiers incluent les fichiers VS Code. Le mode manuel ne lance aucune capture automatique. Le mode global inclut toutes les catégories autorisées.",
+    "تشمل المجلدات ملفات المحرر. التحديد اليدوي لا يحفظ تلقائيا. مساحة العمل كلها تشمل كل الفئات المسموح بها.",
+  ],
+  "No matching resources": [
+    "Aucune ressource correspondante",
+    "لا توجد موارد مطابقة",
+  ],
+  "Application updated": ["L’application a changé", "تغيّرت هوية التطبيق"],
+  "Application missing": ["Application introuvable", "التطبيق مفقود"],
+  "Requires approval": ["Approbation requise", "يتطلب موافقة"],
+  "Display changed": ["Affichage modifié", "تغير إعداد العرض"],
+  Disconnected: ["Déconnecté", "غير متصل"],
+  "Reconnect browser": ["Reconnecter le navigateur", "أعد ربط المتصفح"],
+  "Transfer expired": ["Connexion expirée", "انتهت مهلة الاتصال"],
+  "Pending transfer": ["Transfert déjà en attente", "يوجد نقل معلق"],
+  Confirmed: ["Confirmé", "مؤكد"],
+  Requested: ["Demandé", "تم الطلب"],
+  "Review changes": ["Vérifier les changements", "مراجعة التغييرات"],
+  "New identity": ["Nouvelle identité", "الهوية الجديدة"],
+  "Saved identity": ["Identité enregistrée", "الهوية المحفوظة"],
+  "Publisher unverified": [
+    "Éditeur non vérifié. N’acceptez que si vous connaissez la source.",
+    "تعذر التحقق من الناشر. وافق فقط إذا كنت تثق بالمصدر.",
+  ],
+  "Use once": ["Utiliser cette fois", "استخدام مؤقت"],
+  "Approve and save": ["Approuver et enregistrer", "موافقة وحفظ"],
+  "Replace this reference permanently?": [
+    "Remplacer cette référence définitivement ?",
+    "استبدال هذا المرجع بشكل دائم؟",
+  ],
+  "Trust this reference for this restore?": [
+    "Approuver pour cette restauration ?",
+    "السماح بهذا المرجع لهذه الاستعادة؟",
+  ],
+  "Restore available": [
+    "Sélectionner les éléments disponibles",
+    "تحديد العناصر المتاحة",
+  ],
+  "Launch requested": ["Ouverture demandée", "طُلب التشغيل"],
+  "Window positioned": ["Fenêtre positionnée", "تم وضع النافذة"],
+  "Window detected": ["Fenêtre détectée", "تم اكتشاف النافذة"],
+  Queued: [
+    "À valider dans le compagnon sous 10 minutes",
+    "راجع الإضافة خلال عشر دقائق",
+  ],
+  Activation: ["Activation", "التشغيل"],
+  adaptive: ["Automatique", "تلقائي"],
+  direct: ["Exécutable vérifié", "الملف الموثّق"],
+  Layout: ["Placement", "تخطيط النوافذ"],
+  adapt: ["Adapter à l’écran", "ملاءمة الشاشة"],
+  original: ["Position d’origine", "الموضع الأصلي"],
+  none: ["Sans déplacement", "دون تحريك"],
+  current: ["Écran du pointeur", "شاشة المؤشر"],
+  "Timeout (3–90 s)": ["Attente (3–90 s)", "المهلة (3–90 ثانية)"],
+  Registered: ["Inscrit", "مسجل"],
+  Unregistered: ["Non inscrit", "غير مسجل"],
+  "No handshake": ["Aucun contact", "لم يتم الاتصال"],
+  Unregister: ["Désinscrire", "إلغاء التسجيل"],
+  "Developer mode": ["Mode développeur", "وضع المطور"],
+  "Privacy mode": ["Mode privé", "وضع الخصوصية"],
+  "Privacy summary": [
+    "Suspend les captures automatiques, les miniatures, les transferts et les fournisseurs IA.",
+    "يوقف الالتقاط التلقائي والصور المصغرة والنقل ومزودي الذكاء الاصطناعي.",
+  ],
+  "Allowed applications": [
+    "Applications autorisées, un exécutable par ligne. Vide pour toutes.",
+    "التطبيقات المسموح بها، اسم ملف تنفيذي لكل سطر. اتركها فارغة للسماح بالكل.",
+  ],
+  "Backup hours": [
+    "Fréquence en heures (0 désactive)",
+    "الفاصل بالساعات (0 للتعطيل)",
+  ],
+  "Keep backups": ["Copies à garder (1–50)", "النسخ المحتفظ بها (1–50)"],
+  "Backup help": [
+    "La copie SQLite nécessite le compte Windows d’origine. Pour un autre PC, utilisez une archive chiffrée avec au moins 12 caractères. Copiez vos documents séparément. Les applications devront être réassociées.",
+    "تحتاج نسخة SQLite لحساب ويندوز الأصلي. لجهاز آخر استخدم أرشيفا مشفرا بعبارة من 12 حرفا على الأقل. انسخ مستنداتك منفصلة وأعد ربط التطبيقات.",
+  ],
+  "Review local backup": ["Vérifier une copie locale", "مراجعة نسخة محلية"],
+  "Export portable backup": [
+    "Exporter une archive chiffrée",
+    "تصدير نسخة مشفّرة",
+  ],
+  "Review portable backup": ["Vérifier une archive", "مراجعة نسخة محمولة"],
+  "Recovery preview": ["Aperçu de récupération", "معاينة الاسترداد"],
+  "Recover into new projects": [
+    "Récupérer dans de nouveaux projets",
+    "استرداد إلى مشاريع جديدة",
+  ],
+  Passphrase: ["Phrase secrète", "عبارة المرور"],
+  "AI Assistant": ["Assistant IA", "مساعد الذكاء الاصطناعي"],
+  Provider: ["Fournisseur", "المزود"],
+  Model: ["Modèle", "النموذج"],
+  offline: ["Recherche locale hors ligne", "بحث محلي دون إنترنت"],
+  "Session history": ["Historique de la session", "سجل الجلسة"],
+  "Clear history": ["Effacer l’historique", "مسح السجل"],
+  "Remove key": ["Supprimer la clé", "إزالة المفتاح"],
+  "Set API key": ["Configurer la clé API", "تعيين مفتاح API"],
+  "Key help": [
+    "Saisissez la clé API dans le champ mot de passe de Windows. Ne saisissez pas votre mot de passe Windows.",
+    "أدخل مفتاح API في حقل كلمة المرور في نافذة ويندوز. لا تدخل كلمة مرور حسابك.",
+  ],
+  "Test connection": ["Tester la connexion", "اختبار الاتصال"],
+  "Review help": [
+    "Vérifiez le contenu exact avant envoi. Évitez toute information privée.",
+    "راجع محتوى الطلب بالكامل قبل الإرسال. تجنب المعلومات الخاصة.",
+  ],
+  "Ask about Checkpoint": [
+    "Poser une question sur Checkpoint",
+    "اسأل عن Checkpoint",
+  ],
+  "Review request": ["Vérifier la demande", "مراجعة الطلب"],
+  "Send approved request": ["Autoriser et envoyer", "موافقة وإرسال"],
+  "Attach report": [
+    "Joindre les codes de restauration",
+    "إرفاق رموز الاستعادة",
+  ],
+  "No article": [
+    "Aucun résultat. Parcourez les rubriques.",
+    "لم نجد نتيجة. تصفح المواضيع.",
+  ],
+  "Run diagnostics": ["Lancer le diagnostic", "تشغيل التشخيص"],
+  "Copy sanitized report": [
+    "Copier le rapport anonymisé",
+    "نسخ التقرير المنقح",
+  ],
+  "Last automatic save": ["Dernière sauvegarde automatique", "آخر حفظ تلقائي"],
+  "Recent errors": ["Erreurs récentes", "الأخطاء الأخيرة"],
+  "Missing resources": ["Ressources manquantes", "موارد مفقودة"],
+  About: ["À propos", "حول"],
+  "CP-101": [
+    "CP-101 · Vérification du point impossible",
+    "CP-101 · تعذر تأكيد سلامة النقطة",
+  ],
+  "CP-102": ["CP-102 · Base endommagée", "CP-102 · تلف قاعدة البيانات"],
+  "CP-203": [
+    "CP-203 · Échec de l’activation Windows",
+    "CP-203 · فشل تشغيل ويندوز",
+  ],
+  "CP-204": ["CP-204 · Fenêtre non confirmée", "CP-204 · لم يتم تأكيد النافذة"],
+  "CP-205": [
+    "CP-205 · Placement non confirmé",
+    "CP-205 · تعذر تأكيد موضع النافذة",
+  ],
+  "CP-301": ["CP-301 · Aucune ressource associée", "CP-301 · لا موارد مرتبطة"],
+  "CP-302": [
+    "CP-302 · Échec de la sauvegarde automatique",
+    "CP-302 · فشل الحفظ التلقائي",
+  ],
+  "CP-303": ["CP-303 · Échec de la copie locale", "CP-303 · فشل النسخ المحلي"],
+  "CP-401": [
+    "CP-401 · Connexion impossible ou expirée",
+    "CP-401 · تعذر الاتصال أو انتهت المهلة",
+  ],
+  "CP-402": ["CP-402 · Vérifiez la clé API", "CP-402 · تحقق من مفتاح API"],
+  "CP-403": [
+    "CP-403 · Limite atteinte, réessayez plus tard",
+    "CP-403 · تم بلوغ الحد، حاول لاحقا",
+  ],
+  "CP-404": ["CP-404 · Vérifiez le modèle", "CP-404 · تحقق من النموذج"],
+  "CP-405": [
+    "CP-405 · Accord absent ou expiré",
+    "CP-405 · الموافقة مفقودة أو منتهية",
+  ],
+  "CP-406": [
+    "CP-406 · Réponse vide ou interrompue",
+    "CP-406 · رد فارغ أو منقطع",
+  ],
+});
+export const english: Record<string, string> = {
+  "Scope help":
+    "Roots include VS Code files. Custom selection requires a manual save. Entire workspace includes every allowed category.",
+  roots: "Additional folders, one per line",
+  apps: "Application names including .exe, one per line",
+  domains: "Browser domains, one per line",
+  exclude: "Project exclusions, one per line",
+  project: "Current project only",
+  workspace: "Entire workspace",
+  applications: "Selected applications",
+  custom: "Custom selection",
+  offline: "Offline documentation search",
+  adaptive: "Automatic",
+  direct: "Verified executable",
+  adapt: "Adapt to current display",
+  original: "Original layout",
+  none: "Without positioning",
+  current: "Monitor under pointer",
+  Queued: "Review in companion within 10 minutes",
+  "Privacy summary":
+    "Pauses automatic capture, previews, companion transfers and AI providers.",
+  "Allowed applications":
+    "Allowed .exe names, one per line. Leave blank for all.",
+  "Backup hours": "Backup interval in hours (0 disables)",
+  "Keep backups": "Scheduled copies to keep (1–50)",
+  "Backup help":
+    "Local copies need the original Windows account. For another PC, create a portable backup with a passphrase of at least 12 characters. Copy your documents separately and re-link resources after recovery.",
+  "Key help":
+    "Enter the API key in the native password field. Never enter your Windows password.",
+  "Review help":
+    "Review the exact request before sending. Remove private details.",
+  "No article": "No match. Browse the topics below.",
+  "Attach report": "Attach restore status codes",
+  "Publisher unverified":
+    "Unverified publisher. Only approve a source you trust.",
+  "Session history": "Session history in memory",
+  "CP-101": "CP-101 · Save integrity check failed",
+  "CP-102": "CP-102 · Database damaged",
+  "CP-203": "CP-203 · Windows activation failed",
+  "CP-204": "CP-204 · No verified window",
+  "CP-205": "CP-205 · Layout unconfirmed",
+  "CP-301": "CP-301 · No matching resources",
+  "CP-302": "CP-302 · Automatic save failed",
+  "CP-303": "CP-303 · Backup failed",
+  "CP-401": "CP-401 · Provider unavailable or timed out",
+  "CP-402": "CP-402 · Check the API key",
+  "CP-403": "CP-403 · Rate limit reached, retry later",
+  "CP-404": "CP-404 · Check the model",
+  "CP-405": "CP-405 · Consent missing or expired",
+  "CP-406": "CP-406 · Empty or interrupted reply",
+};
+
+Object.assign(english, {
+  task: "Where I stopped",
+  next: "Next task",
+  notes: "Notes",
+  blockers: "Blockers",
+  tags: "Tags",
+  description: "Description",
+  quick: "Quick save",
+  auto: "Auto save",
+  manual: "Manual",
+  app: "Applications",
+  folder: "Folders",
+  tab: "Tabs",
+  code: "Editors",
+  document: "Documents",
+  terminal: "Terminals",
+  "Git context changed":
+    "Git context differs from the last editor transfer. Check the branch and commit before reopening. Checkpoint never switches branches.",
+});
+Object.assign(strings, {
+  "Git context changed": [
+    "Le contexte Git diffère du dernier transfert. Vérifiez la branche et le commit. Aucune branche ne sera modifiée.",
+    "تختلف معلومات Git عن آخر نقل. تحقق من الفرع والإصدار. لن يتم تبديل الفرع.",
+  ],
+});
+
+Object.assign(english, {
+  "Update explanation":
+    "An executable changed. An update may explain the change. Check the path, publisher and hash before approving.",
+  "Partial instructions":
+    "Some requests are unconfirmed. Review companion transfers and check the tray before trying again. Open Assistant for the Windows error guide.",
+});
+Object.assign(strings, {
+  "Update explanation": [
+    "L’exécutable a changé, peut-être après une mise à jour. Vérifiez le chemin, l’éditeur et l’empreinte avant approbation.",
+    "تغيّر ملف التشغيل، وقد يكون السبب تحديثا. راجع المسار والناشر والبصمة قبل الموافقة.",
+  ],
+  "Partial instructions": [
+    "Certaines demandes restent à confirmer. Vérifiez les compagnons et la zone de notification avant de réessayer. Consultez le guide de l’assistant.",
+    "بعض الطلبات غير مؤكدة. راجع الإضافات وشريط النظام قبل إعادة المحاولة. افتح المساعد لشرح أخطاء ويندوز.",
+  ],
+});

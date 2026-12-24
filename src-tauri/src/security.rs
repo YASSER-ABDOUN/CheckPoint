@@ -63,7 +63,10 @@ pub fn portable(mut data: Vec<u8>, pass: &str, encrypt: bool) -> Res<Vec<u8>> {
         pass.len() >= 12 && valid(pass, 512),
         "Use a passphrase of 12–512 bytes",
     )?;
-    check(data.len() <= 16 * 1024 * 1024, "File too large")?;
+    check(
+        data.len() + if encrypt { 55 } else { 0 } <= 128 * 1024 * 1024,
+        "File too large",
+    )?;
     let mut header = [0u8; 39];
     if encrypt {
         header[..11].copy_from_slice(HEADER);
@@ -98,6 +101,7 @@ pub fn portable(mut data: Vec<u8>, pass: &str, encrypt: bool) -> Res<Vec<u8>> {
     }
 }
 pub fn import(data: Vec<u8>, pass: &str) -> Res<Save> {
+    check(data.len() <= 16 * 1024 * 1024, "File too large")?;
     let mut s: Save =
         serde_json::from_slice(&portable(data, pass, false)?).map_err(|_| "Invalid checkpoint")?;
     s.id = id();

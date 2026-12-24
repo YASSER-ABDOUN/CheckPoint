@@ -5,7 +5,54 @@ use std::io::{Read, Write};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
+    Credential {
+        remove: bool,
+    },
+    Prepare {
+        text: String,
+    },
+    SendQuestion {
+        token: String,
+    },
+    StopAnswer,
     Library,
+    Full {
+        id: String,
+    },
+    Page {
+        offset: usize,
+    },
+    Connections,
+    Unregister {
+        browser: String,
+    },
+    Diagnostics {
+        export: bool,
+    },
+    Backups,
+    Archive {
+        password: String,
+    },
+    Inspect {
+        password: String,
+        scheduled: String,
+    },
+    RecoverBackup {
+        token: String,
+    },
+    CompareGit {
+        id: String,
+    },
+    Review {
+        id: String,
+        index: usize,
+        source: String,
+    },
+    Approve {
+        token: String,
+        persist: bool,
+    },
+    Cancel,
     Project {
         project: Project,
     },
@@ -60,15 +107,9 @@ pub enum Request {
     Restore {
         id: String,
         index: usize,
-    },
-    Locate {
-        id: String,
-        index: usize,
-    },
-    Map {
-        id: String,
-        index: usize,
-        item: Item,
+        updated: i64,
+        run: String,
+        token: String,
     },
     Export {
         id: String,
@@ -88,22 +129,29 @@ pub enum Request {
     Send {
         id: String,
         indices: Vec<usize>,
+        updated: i64,
+        tokens: Vec<String>,
         kind: String,
     },
     Clear,
     Backup,
     Forget,
 }
-fn capture(db: &Db, project: &str) -> Res<Value> {
+pub fn capture(db: &Db, project: &str, automatic: bool) -> Res<(Vec<Item>, String)> {
     let prefs = db.prefs()?;
     let p = db.find(project)?;
-    let mut items = platform::scan(db, &p, &prefs)?;
+    let mut items = platform::scan_scoped(db, &p, &prefs, automatic)?;
     let mut git = String::new();
-    for k in ["tab", "code"] {
-        if !prefs.skip.iter().any(|s| s == k) && !p.skip.iter().any(|s| s == k) {
-            if let Some(m) = db.get::<Message>(k)? {
-                if now() - m.time < 900000 {
-                    if k == "code" && prefs.exclude.is_empty() {
+    if !prefs.privacy {
+        for channel in db.get::<Vec<String>>("channels")?.unwrap_or_default() {
+            if let Some(m) = db.get::<Message>(&channel)? {
+                if (0..900000).contains(&(now() - m.time)) {
+                    if channel == "code"
+                        && prefs.developer
+                        && prefs.exclude.is_empty()
+                        && p.exclude.is_empty()
+                        && m.items.iter().all(|i| p.owns(i) && prefs.allows(i, &p))
+                    {
                         git = m.git;
                     }
                     items.extend(m.items.into_iter().filter(|i| prefs.allows(i, &p)));
@@ -111,13 +159,57 @@ fn capture(db: &Db, project: &str) -> Res<Value> {
             }
         }
     }
-    Ok(json!({"items":items,"git":git}))
+    Ok((items, git))
+}
+fn scan(db: &Db, project: &str) -> Res<Value> {
+    let p = db.find(project)?;
+    let (items, git) = capture(db, project, false)?;
+    let owned = items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| p.owns(i))
+        .map(|(idx, _)| idx)
+        .collect::<Vec<_>>();
+    Ok(json!({"items":items,"git":git,"owned":owned}))
+}
+pub fn rolling(db: &Db, p: &Project) -> Res<()> {
+    let (mut items, mut git) = capture(db, &p.id, true)?;
+    items.retain(|i| p.includes(i, &p.scope));
+    if !items.iter().any(|i| i.kind == "code") {
+        git.clear()
+    }
+    check(!items.is_empty(), "CP-301")?;
+    let s = Save {
+        kind: "auto".into(),
+        project: p.id.clone(),
+        items,
+        details: Details {
+            name: match db.prefs()?.lang.as_str() {
+                "ar" => "حفظ تلقائي",
+                "fr" => "Enregistrement automatique",
+                _ => "Auto save",
+            }
+            .into(),
+            git,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let tx = sql(rusqlite::Transaction::new_unchecked(
+        &db.0,
+        rusqlite::TransactionBehavior::Immediate,
+    ))?;
+    check(!db.prefs()?.privacy, "CP-301")?;
+    check_capture(db, &s)?;
+    let key = db.write_in_transaction(s, "Created")?;
+    sql(tx.commit())?;
+    db.put("last-auto", &db.save(&key)?.updated)
 }
 fn check_capture(db: &Db, s: &Save) -> Res<()> {
     let prefs = db.prefs()?;
     let p = db.find(&s.project)?;
     check(
-        !p.archived && (s.details.shot.is_empty() || prefs.shots),
+        !p.archived && (s.details.shot.is_empty() || prefs.shots && !prefs.privacy),
         "Permission required",
     )?;
     check(
@@ -125,15 +217,14 @@ fn check_capture(db: &Db, s: &Save) -> Res<()> {
         "Approve capture preferences in Settings first",
     )?;
     for i in &s.items {
-        check(prefs.allows(i, &p), "This item is excluded")?;
+        check(
+            prefs.allows(i, &p) && (s.kind != "auto" || p.includes(i, &p.scope)),
+            "This item is excluded",
+        )?;
     }
     Ok(())
 }
-fn selected(s: &Save, index: usize) -> Res<&Item> {
-    check(s.deleted == 0, "Recover this checkpoint first")?;
-    s.items.get(index).ok_or("Unknown item".into())
-}
-fn export_file(data: &[u8], extension: &str) -> Res<()> {
+pub fn export_file(data: &[u8], extension: &str) -> Res<()> {
     let file = rfd::FileDialog::new()
         .set_file_name(format!("Checkpoint-{}.{}", now(), extension))
         .add_filter("Checkpoint", &[extension])
@@ -156,26 +247,37 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
     use Request::*;
     let db = db()?;
     match r {
+        Credential { remove } => crate::assistant::credential(remove)?,
+        Prepare { text } => return crate::assistant::prepare(text),
+        SendQuestion { token } => return Ok(json!(crate::assistant::send(&app, token)?)),
+        StopAnswer => crate::assistant::cancel(),
         Library => return Ok(json!(db.library()?)),
         Project { project } => return Ok(json!(db.project(project)?)),
         DuplicateProject { id } => return Ok(json!(db.duplicate_project(&id)?)),
         DeleteProject { id } => {
-            let lib = db.library()?;
+            let tx = sql(db.0.unchecked_transaction())?;
             check(
-                lib.projects.len() > 1
-                    && !lib
-                        .saves
-                        .iter()
-                        .any(|s| s.project == id && s.details.protected),
-                "Keep one project and unlock protected saves first",
+                db.projects()?.iter().any(|p| p.id != id && !p.archived),
+                "Keep one active project",
             )?;
+            let keys = sql(sql(db.0.prepare("SELECT id FROM saves WHERE project=?"))?
+                .query_map([&id], |r| r.get::<_, String>(0)))?
+            .collect::<rusqlite::Result<Vec<_>>>();
+            for k in sql(keys)? {
+                check(!db.entry_protected(&k)?, "Unlock protected saves first")?;
+            }
             sql(db.0.execute("DELETE FROM projects WHERE id=?", [id]))?;
+            sql(tx.commit())?;
         }
         Preferences { prefs } => {
             check(
                 (1..=500).contains(&prefs.retention)
                     && (1..=4096).contains(&prefs.budget)
                     && prefs.mode < 6
+                    && (3..=90).contains(&prefs.timeout)
+                    && (1..=50).contains(&prefs.backup_keep)
+                    && valid(&prefs.model, 100)
+                    && matches!(prefs.ai.as_str(), "offline" | "ollama" | "openai")
                     && prefs.delay <= 10000
                     && prefs.shortcuts.len() == 6
                     && prefs.shortcuts.iter().all(|v| valid(v, 60))
@@ -194,15 +296,18 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             if old.startup != prefs.startup {
                 startup(prefs.startup)?
             }
-            for k in ["tab", "code"] {
-                if prefs.skip.iter().any(|s| s == k) || prefs.exclude != old.exclude {
-                    db.put(k, &Message::default())?;
-                    db.put(&format!("out-{k}"), &Message::default())?;
-                }
+            if prefs.ai != old.ai || prefs.model != old.model || prefs.privacy {
+                crate::assistant::cancel()
+            }
+            if old.privacy != prefs.privacy
+                || prefs.skip != old.skip
+                || old.exclude != prefs.exclude
+            {
+                forget(&db, "")?;
             }
             db.put("prefs", &prefs)?;
         }
-        Scan { project } => return capture(&db, &project),
+        Scan { project } => return scan(&db, &project),
         Pick { kind } => return Ok(json!(platform::pick(&kind)?)),
         Thumbnail { project, item } => {
             return Ok(json!(platform::screenshot(
@@ -238,38 +343,71 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
         Recover { id } => db.status(&id, "Recover")?,
         Versions { id } => return Ok(json!(db.versions(&id)?)),
         Restored { id } => db.status(&id, "Restored")?,
+        Full { id } => return Ok(json!(db.save(&id)?)),
+        Page { offset } => return Ok(json!(db.page(offset)?)),
+        CompareGit { id } => {
+            let s = db.save(&id)?;
+            let prefs = db.prefs()?;
+            if !prefs.privacy
+                && prefs.developer
+                && !s.details.git.is_empty()
+                && !prefs.skip.contains(&"code".into())
+            {
+                let p = db.find(&s.project)?;
+                if let Some(latest) = db.get::<Message>("code")? {
+                    if !latest.git.is_empty()
+                        && latest.git != s.details.git
+                        && (0..900000).contains(&(now() - latest.time))
+                        && latest
+                            .items
+                            .iter()
+                            .all(|i| p.owns(i) && prefs.allows(i, &p))
+                    {
+                        return Ok(json!(latest.git));
+                    }
+                }
+            }
+            return Ok(Value::Null);
+        }
+        Review { id, index, source } => {
+            return platform::review(&db, &db.save(&id)?, index, &source)
+        }
+        Approve { token, persist } => return platform::approve(&db, token, persist),
+        Cancel => platform::activation::cancel(),
         Preview { id } => {
             let s = db.save(&id)?;
-            return Ok(json!(s
-                .items
-                .iter()
-                .map(|i| match platform::preview(&db, i) {
-                    Ok(msg) => json!({"ok":true,"msg":msg}),
-                    Err(msg) => json!({"ok":false,"msg":msg}),
-                })
-                .collect::<Vec<_>>()));
+            let prefs = db.prefs()?;
+            let project = db.find(&s.project)?;
+            let reports=s.items.iter().map(|i|{
+            let outcome=if !prefs.allows(i,&project){Err("This item is excluded".to_string())}
+              else if i.kind=="tab"{i.validate().and_then(|_|channel(&db,i).map(|_|"Ready".to_owned()))}
+              else{platform::preview(&db,i).and_then(|msg|{if i.kind=="code"{channel(&db,i)?;}Ok(msg)})};
+            match outcome{
+              Ok(msg)=>json!({"ok":true,"msg":if i.layout.as_ref().is_some_and(platform::display_changed){"Display changed"}else{&msg}}),
+              Err(msg)=>json!({"ok":false,"msg":if platform::disconnected(&i.path){"Disconnected"}else{&msg}}),
+            }
+          }).collect::<Vec<_>>();
+            return Ok(json!(reports));
         }
-        Restore { id, index } => {
+        Restore {
+            id,
+            index,
+            updated,
+            run,
+            token,
+        } => {
             let s = db.save(&id)?;
-            let i = selected(&s, index)?;
-            let n = s.items[..index].iter().filter(|v| v.key == i.key).count();
-            return Ok(json!(platform::restore(&db, i, n)?));
-        }
-        Locate { id, index } => {
-            let mut s = db.save(&id)?;
-            let item = platform::pick(&selected(&s, index)?.kind)?;
-            s.items[index] = item;
-            db.write(s, "Overwrite")?;
-        }
-        Map { id, index, item } => {
-            let mut s = db.save(&id)?;
+            check(s.updated == updated && valid(&run, 64), "Refresh library")?;
+            let i = platform::repaired(&s, index, &token)?;
             check(
-                selected(&s, index)?.kind == "app" && item.kind == "app",
-                "Choose a local application",
+                db.prefs()?.allows(&i, &db.find(&s.project)?)
+                    && !matches!(i.kind.as_str(), "tab" | "code"),
+                "This item is excluded",
             )?;
-            platform::preview(&db, &item)?;
-            s.items[index] = item;
-            db.write(s, "Overwrite")?;
+            if i.kind == "app" {
+                return Ok(json!(platform::activation::open(&db, &i, &run, 0)?));
+            }
+            return Ok(json!(platform::restore(&db, &i, 0)?));
         }
         Export { id, password } => {
             let mut s = db.save(&id)?;
@@ -313,44 +451,55 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             return Ok(json!(db.write(s, "Imported")?));
         }
         Register { browser, extension } => register(&db, &browser, &extension)?,
-        Send { id, indices, kind } => {
+        Send {
+            id,
+            indices,
+            kind,
+            updated,
+            tokens,
+        } => {
             let s = db.save(&id)?;
+            let prefs = db.prefs()?;
+            let p = db.find(&s.project)?;
             check(
-                matches!(kind.as_str(), "tab" | "code") && indices.len() <= 1000,
+                s.updated == updated
+                    && matches!(kind.as_str(), "tab" | "code")
+                    && indices.len() <= 1000,
                 "Unsupported integration",
             )?;
             let mut items = vec![];
-            for idx in indices {
-                let i = selected(&s, idx)?;
-                check(i.kind == kind, "Invalid selection")?;
-                platform::preview(&db, i)?;
-                items.push(i.clone());
+            for (n, index) in indices.into_iter().enumerate() {
+                let i = platform::repaired(&s, index, tokens.get(n).map_or("", String::as_str))?;
+                check(i.kind == kind && prefs.allows(&i, &p), "Invalid selection")?;
+                i.validate()?;
+                if i.kind == "code" {
+                    platform::preview(&db, &i)?;
+                }
+                items.push(i)
             }
-            db.put(
-                &format!("out-{kind}"),
-                &Message {
-                    op: "restore".into(),
-                    items,
-                    time: now(),
-                    ..Default::default()
-                },
-            )?;
+            queue(&db, items)?;
         }
-        Forget => {
-            for k in ["tab", "code", "out-tab", "out-code"] {
-                db.put(k, &Message::default())?;
+        Connections => return Ok(json!(connections(&db)?)),
+        Unregister { browser } => remove(&db, &browser)?,
+        Forget => forget(&db, "")?,
+        Backup => crate::backup::snapshot(&db, false)?,
+        Backups => return Ok(json!(crate::backup::list()?)),
+        Archive { password } => export_file(&crate::backup::export(&db, &password)?, "cpvault")?,
+        Inspect {
+            password,
+            scheduled,
+        } => return crate::backup::preview(&password, &scheduled),
+        RecoverBackup { token } => crate::backup::recover(&db, &token)?,
+        Diagnostics { export } => {
+            let report = crate::scheduler::report(&db)?;
+            if export {
+                export_file(report.to_string().as_bytes(), "json")?
             }
-        }
-        Backup => {
-            let tmp = home()?.join(format!("{}.backup", id()));
-            sql(db
-                .0
-                .backup("main", &tmp, None::<fn(rusqlite::backup::Progress)>))?;
-            let data = std::fs::read(&tmp).map_err(|_| "Backup failed")?;
-            let _ = std::fs::remove_file(tmp);
-            export_file(&data, "sqlite")?;
+            return Ok(report);
         }
         Clear => {
+            crate::assistant::cancel();
+            crate::assistant::credential(true)?;
             startup(false)?;
             crate::hotkeys(&app, &Prefs::default())?;
             sql(db.0.execute_batch(

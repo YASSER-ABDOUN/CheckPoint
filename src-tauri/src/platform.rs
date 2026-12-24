@@ -123,28 +123,12 @@ fn identity(p: &Path) -> Res<String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub struct AppRecord {
-    path: String,
-    digest: String,
-}
-fn trusted(db: &Db, i: &Item) -> Res<PathBuf> {
-    check(
-        i.key.starts_with("exe-"),
-        "Map this app to an open local window",
-    )?;
-    let record = db.get::<AppRecord>(&i.key)?.ok_or("Unknown app")?;
-    let p = local(&record.path).ok_or("Application missing")?;
-    check(
-        p == Path::new(&record.path)
-            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-            && allowed(&i.name)
-            && identity(&p)? == record.digest,
-        "Application changed. Capture it again.",
-    )?;
-    Ok(p)
-}
+mod trust;
+use trust::*;
+pub use trust::{approve, repaired, review};
+pub mod activation;
 struct Window {
+    package: String,
     h: HWND,
     path: String,
     name: String,
@@ -181,6 +165,18 @@ fn windows() -> Vec<Window> {
             let mut buf = vec![0; 32768];
             let mut size = 32768;
             let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut size);
+            let mut package = [0; 256];
+            let mut len = 256;
+            let package = if windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId(
+                process,
+                &mut len,
+                package.as_mut_ptr(),
+            ) == 0
+            {
+                string(&package)
+            } else {
+                String::new()
+            };
             CloseHandle(process);
             if ok == 0 {
                 return 1;
@@ -237,6 +233,7 @@ fn windows() -> Vec<Window> {
             };
             if layout.w >= 100 && layout.h >= 60 {
                 (*(ctx as *mut Vec<Window>)).push(Window {
+                    package,
                     h,
                     path,
                     name,
@@ -260,7 +257,11 @@ fn monitor(h: HMONITOR) -> MONITORINFOEXW {
     }
     info
 }
+#[cfg(test)]
 fn position(h: HWND, l: &Layout) {
+    position_on(h, l, "adapt");
+}
+fn position_on(h: HWND, l: &Layout, mode: &str) -> bool {
     unsafe extern "system" fn find(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
         unsafe {
             let pair = &mut *(data as *mut (&str, RECT));
@@ -279,23 +280,37 @@ fn position(h: HWND, l: &Layout) {
                 .monitorInfo
                 .rcWork,
         );
-        EnumDisplayMonitors(
-            null_mut(),
-            std::ptr::null(),
-            Some(find),
-            &mut target as *mut _ as isize,
-        );
+        if mode == "current" {
+            let mut point = POINT::default();
+            GetCursorPos(&mut point);
+            target.1 = monitor(MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY))
+                .monitorInfo
+                .rcWork;
+        } else {
+            EnumDisplayMonitors(
+                null_mut(),
+                std::ptr::null(),
+                Some(find),
+                &mut target as *mut _ as isize,
+            );
+        }
         let r = target.1;
         let (w, hgt) = (r.right - r.left, r.bottom - r.top);
         if w < 100 || hgt < 100 {
-            return;
+            return false;
         }
-        let sx = w as f64 / l.mw.max(1) as f64;
-        let sy = hgt as f64 / l.mh.max(1) as f64;
+        let mut sx = w as f64 / l.mw.max(1) as f64;
+        let mut sy = hgt as f64 / l.mh.max(1) as f64;
+        if mode == "original" {
+            sx = 1.0;
+            sy = 1.0
+        }
         let width = ((l.w as f64 * sx) as i32).clamp(100, w);
         let height = ((l.h as f64 * sy) as i32).clamp(100, hgt);
         ShowWindowAsync(h, SW_RESTORE);
-        SetWindowPos(
+        let x = r.left + ((l.x as f64 * sx) as i32).clamp(0, w - width);
+        let y = r.top + ((l.y as f64 * sy) as i32).clamp(0, hgt - height);
+        let moved = SetWindowPos(
             h,
             null_mut(),
             r.left + ((l.x as f64 * sx) as i32).clamp(0, w - width),
@@ -307,6 +322,20 @@ fn position(h: HWND, l: &Layout) {
         if l.state == 3 || l.state == 2 {
             ShowWindowAsync(h, l.state);
         }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let mut rect = RECT::default();
+        moved != 0
+            && GetWindowRect(h, &mut rect) != 0
+            && match l.state {
+                3 => IsZoomed(h) != 0,
+                2 => IsIconic(h) != 0,
+                _ => {
+                    rect.left.abs_diff(x) < 8
+                        && rect.top.abs_diff(y) < 8
+                        && (rect.right - rect.left).abs_diff(width) < 8
+                        && (rect.bottom - rect.top).abs_diff(height) < 8
+                }
+            }
     }
 }
 fn folders() -> Vec<String> {
@@ -346,7 +375,11 @@ fn folders() -> Vec<String> {
     }
     out
 }
+#[cfg(test)]
 pub fn scan(db: &Db, p: &Project, prefs: &Prefs) -> Res<Vec<Item>> {
+    scan_scoped(db, p, prefs, false)
+}
+pub fn scan_scoped(db: &Db, p: &Project, prefs: &Prefs, automatic: bool) -> Res<Vec<Item>> {
     let mut out = vec![];
     if !prefs.skip.contains(&"app".into()) && !p.skip.contains(&"app".into()) {
         for win in windows() {
@@ -357,7 +390,7 @@ pub fn scan(db: &Db, p: &Project, prefs: &Prefs) -> Res<Vec<Item>> {
                 layout: Some(win.layout),
                 ..Default::default()
             };
-            if !prefs.allows(&i, p) {
+            if !prefs.allows(&i, p) || automatic && !p.includes(&i, &p.scope) {
                 continue;
             }
             let Some(path) = local(&win.path) else {
@@ -375,16 +408,10 @@ pub fn scan(db: &Db, p: &Project, prefs: &Prefs) -> Res<Vec<Item>> {
             let record_id = format!("{}|{}|{:?}", win.path, meta.len(), modified);
             i.key = format!("exe-{:x}", Sha256::digest(record_id.as_bytes()));
             if db.get::<AppRecord>(&i.key)?.is_none() {
-                let Ok(digest) = identity(&path) else {
+                let Ok(app) = observed(&path, win.package) else {
                     continue;
                 };
-                db.put(
-                    &i.key,
-                    &AppRecord {
-                        path: win.path,
-                        digest,
-                    },
-                )?;
+                db.put(&i.key, &app)?;
             }
             i.icon = bitmap(win.h, false).unwrap_or_default();
             out.push(i);
@@ -418,7 +445,7 @@ pub fn scan(db: &Db, p: &Project, prefs: &Prefs) -> Res<Vec<Item>> {
 pub fn screenshot(db: &Db, i: &Item, p: &Project) -> Res<String> {
     let prefs = db.prefs()?;
     check(
-        prefs.shots && prefs.allows(i, p) && i.kind == "app",
+        !prefs.privacy && prefs.shots && prefs.allows(i, p) && i.kind == "app",
         "Screenshot permission required",
     )?;
     let path = trusted(db, i)?;
@@ -515,7 +542,8 @@ pub fn preview(db: &Db, i: &Item) -> Res<String> {
             trusted(db, i)?;
             Ok("Ready".into())
         }
-        "tab" => Ok("Default browser".into()),
+        "tab" if i.browser.is_empty() => Ok("Default browser".into()),
+        "tab" => Err("Use browser companion".into()),
         "code" => {
             check(local(&i.path).is_some(), "File missing")?;
             Ok("Use VS Code companion".into())
@@ -537,48 +565,7 @@ pub fn preview(db: &Db, i: &Item) -> Res<String> {
 pub fn restore(db: &Db, i: &Item, ordinal: usize) -> Res<String> {
     let prefs = db.prefs()?;
     if i.kind == "app" {
-        let path = trusted(db, i)?;
-        let find = || {
-            windows()
-                .into_iter()
-                .filter(|w| Path::new(&w.path) == path)
-                .nth(ordinal)
-        };
-        let mut w = find();
-        let reused = w.is_some() && prefs.reuse;
-        if !reused {
-            let child = Command::new(&path)
-                .env_remove("ELECTRON_RUN_AS_NODE")
-                .current_dir(path.parent().ok_or("Missing app directory")?)
-                .spawn()
-                .map_err(|_| "Launch failed")?;
-            for _ in 0..25 {
-                std::thread::sleep(std::time::Duration::from_millis(120));
-                w = windows().into_iter().find(|w| {
-                    let mut pid = 0;
-                    unsafe {
-                        GetWindowThreadProcessId(w.h, &mut pid);
-                    }
-                    pid == child.id() && Path::new(&w.path) == path
-                });
-                if w.is_some() {
-                    break;
-                }
-            }
-        }
-        if prefs.position {
-            if let (Some(win), Some(layout)) = (w, &i.layout) {
-                position(win.h, layout);
-            } else {
-                return Ok("Launch requested · layout unavailable".into());
-            }
-        }
-        return Ok(if reused {
-            "Reused window"
-        } else {
-            "Launch requested"
-        }
-        .into());
+        return activation::open(db, i, "", ordinal);
     }
     preview(db, i)?;
     if i.kind == "code" {
@@ -624,7 +611,12 @@ pub fn restore(db: &Db, i: &Item, ordinal: usize) -> Res<String> {
             SW_SHOWNORMAL,
         )
     };
-    check(result as isize > 32, "Windows could not open this item")?;
+    if result as isize <= 32 {
+        return Err(format!(
+            "CP-203 · ShellExecuteW · {}",
+            std::io::Error::last_os_error()
+        ));
+    }
     Ok("Open requested".into())
 }
 pub fn pick(kind: &str) -> Res<Item> {
@@ -651,4 +643,30 @@ pub fn pick(kind: &str) -> Res<Item> {
         path,
         ..Default::default()
     })
+}
+
+pub fn disconnected(path: &str) -> bool {
+    path.as_bytes().get(1..3) == Some(b":\\")
+        && path.as_bytes()[0].is_ascii_alphabetic()
+        && !Path::new(&path[..3]).exists()
+}
+pub fn display_changed(layout: &Layout) -> bool {
+    unsafe extern "system" fn visit(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
+        let l = unsafe { &*(data as *const Layout) };
+        let m = monitor(h);
+        let r = m.monitorInfo.rcWork;
+        i32::from(
+            string(&m.szDevice) != l.monitor
+                || l.mw != r.right - r.left
+                || l.mh != r.bottom - r.top,
+        )
+    }
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            std::ptr::null(),
+            Some(visit),
+            layout as *const Layout as isize,
+        ) != 0
+    }
 }

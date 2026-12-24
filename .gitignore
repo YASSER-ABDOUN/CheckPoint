@@ -7,3 +7,6 @@ target/
 *.sqlite*
 src-tauri/gen/
 release/
+*.cpvault
+*.dpapi
+*.partial

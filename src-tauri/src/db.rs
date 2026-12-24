@@ -11,17 +11,27 @@ impl Db {
         let mut c = sql(Connection::open(path))?;
         sql(c.execute_batch("PRAGMA foreign_keys=ON;PRAGMA secure_delete=ON;PRAGMA trusted_schema=OFF;PRAGMA busy_timeout=5000;"))?;
         let v: i32 = sql(c.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
-        check(v <= 1, "Newer database version")?;
+        check(v <= 2, "Newer database version")?;
         if v == 0 {
             let t = sql(c.transaction())?;
             sql(t.execute_batch(include_str!("../migrations/001.sql")))?;
             sql(t.commit())?;
         }
+        if v < 2 {
+            let t = sql(c.transaction())?;
+            sql(t.execute_batch(include_str!("../migrations/002.sql")))?;
+            sql(t.commit())?;
+        }
         let db = Self(c);
-        if db.projects()?.is_empty() {
+        if !sql(db
+            .0
+            .query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |r| {
+                r.get::<_, bool>(0)
+            }))?
+        {
             db.project(Project {
                 name: "Personal Workspace".into(),
-                color: "#8476fa".into(),
+                color: "#108575".into(),
                 icon: "Layers".into(),
                 ..Default::default()
             })?;
@@ -76,6 +86,14 @@ impl Db {
             p.slots = 10
         } else {
             let old = self.find(&p.id)?;
+            if p.archived && !old.archived {
+                check(
+                    self.projects()?
+                        .iter()
+                        .any(|other| other.id != p.id && !other.archived),
+                    "Keep one active project",
+                )?;
+            }
             check(
                 (old.slots..=old.slots + 1).contains(&p.slots),
                 "Invalid slot count",
@@ -94,7 +112,7 @@ impl Db {
             k,
         )
     }
-    pub fn save(&self, k: &str) -> Res<Save> {
+    pub(crate) fn raw_save(&self, k: &str) -> Res<Save> {
         let mut s = sql(self
             .0
             .query_row("SELECT * FROM saves WHERE id=?", [k], |r| {
@@ -120,12 +138,7 @@ impl Db {
         Ok(s)
     }
     pub fn library(&self) -> Res<Library> {
-        let mut st = sql(self
-            .0
-            .prepare("SELECT id FROM saves ORDER BY updated DESC,rowid DESC"))?;
-        let saves = sql(st.query_map([], |r| r.get::<_, String>(0)))?
-            .map(|k| self.save(&sql(k)?))
-            .collect::<Res<Vec<_>>>()?;
+        let saves = self.page(0)?;
         let mut st = sql(self
             .0
             .prepare("SELECT * FROM events ORDER BY time DESC,rowid DESC LIMIT 1000"))?;
@@ -138,6 +151,11 @@ impl Db {
         }))?
         .collect())?;
         Ok(Library {
+            total: sql(self
+                .0
+                .query_row("SELECT count(*) FROM saves", [], |r| r.get::<_, i64>(0)))?
+                as usize,
+            occupied: self.occupied()?,
             projects: self.projects()?,
             saves,
             prefs: self.prefs()?,
@@ -195,12 +213,15 @@ impl Db {
         Ok(new_id)
     }
     pub fn write(&self, s: Save, action: &str) -> Res<String> {
-        let tx = sql(self.0.unchecked_transaction())?;
+        let tx = sql(rusqlite::Transaction::new_unchecked(
+            &self.0,
+            rusqlite::TransactionBehavior::Immediate,
+        ))?;
         let key = self.write_in_transaction(s, action)?;
         sql(tx.commit())?;
         Ok(key)
     }
-    fn write_in_transaction(&self, mut s: Save, action: &str) -> Res<String> {
+    pub(crate) fn write_in_transaction(&self, mut s: Save, action: &str) -> Res<String> {
         let prefs = self.prefs()?;
         let mut p = self.find(&s.project)?;
         s.details.validate()?;
@@ -208,7 +229,11 @@ impl Db {
         for i in &s.items {
             i.validate()?;
         }
-        let time = now();
+        let time = if s.id.is_empty() {
+            now()
+        } else {
+            now().max(s.updated.saturating_add(1))
+        };
         if s.id.is_empty() {
             s.id = id();
             s.created = time;
@@ -231,10 +256,10 @@ impl Db {
                         p.auto > 0 && !prefs.paused && prefs.approved,
                         "Automatic saving is disabled",
                     )?;
-                    let last=sql(self.0.query_row("SELECT id FROM saves WHERE project=? AND kind='auto' AND deleted=0 ORDER BY updated DESC LIMIT 1",[&p.id],|r|r.get::<_,String>(0)).optional())?;
+                    let last=sql(self.0.query_row("SELECT id FROM saves WHERE project=? AND kind='auto' AND deleted=0 ORDER BY updated DESC,rowid DESC LIMIT 1",[&p.id],|r|r.get::<_,String>(0)).optional())?;
                     if let Some(k) = last {
                         let prev = self.save(&k)?;
-                        if prev.items == s.items && prev.details.git == s.details.git {
+                        if equivalent(&prev.items, &s.items) && prev.details.git == s.details.git {
                             return Ok(k);
                         }
                     }
@@ -285,6 +310,7 @@ impl Db {
                 params![s.id, idx as i64, seal(i)?],
             ))?;
         }
+        self.index(&s)?;
         self.event(&s.id, action)?;
         if s.kind != "manual" {
             let mut total = 0;
@@ -295,7 +321,7 @@ impl Db {
             }))?
             .collect::<rusqlite::Result<Vec<_>>>())?;
             for (k, size) in rows {
-                if self.save(&k)?.details.protected {
+                if k == s.id && s.details.protected || self.entry_protected(&k)? {
                     continue;
                 }
                 total += size;
@@ -336,7 +362,30 @@ impl Db {
             _ => return Err("Action unavailable for this checkpoint".into()),
         }
         self.project(p)?;
+        if op == "Recover" {
+            self.index(&self.raw_save(k)?)?;
+        }
         self.event(k, op)?;
         sql(tx.commit())
     }
+}
+fn equivalent(a: &[Item], b: &[Item]) -> bool {
+    fn stable(items: &[Item]) -> Vec<String> {
+        let mut fixed = Vec::new();
+        let mut ordered = Vec::new();
+        for i in items {
+            let mut i = i.clone();
+            i.icon.clear();
+            let serial = serde_json::to_string(&i).unwrap_or_default();
+            if matches!(i.kind.as_str(), "tab" | "code") {
+                ordered.push(serial)
+            } else {
+                fixed.push(serial)
+            }
+        }
+        fixed.sort();
+        fixed.extend(ordered);
+        fixed
+    }
+    stable(a) == stable(b)
 }

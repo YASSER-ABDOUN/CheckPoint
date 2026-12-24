@@ -16,6 +16,9 @@ export const modes = [
   "Documents and folders",
 ];
 export interface Item {
+  browser?: string;
+  profile?: string;
+  privacy?: string;
   kind: Kind;
   name: string;
   path: string;
@@ -28,6 +31,11 @@ export interface Item {
   pinned: boolean;
 }
 export interface Project {
+  scope?: string;
+  roots?: string[];
+  apps?: string[];
+  domains?: string[];
+  exclude?: string[];
   id: string;
   name: string;
   description: string;
@@ -71,6 +79,17 @@ export interface Save {
   items: Item[];
 }
 export interface Prefs {
+  allow?: string[];
+  privacy?: boolean;
+  timeout?: number;
+  strategy?: string;
+  layout?: string;
+  backupHours?: number;
+  backupKeep?: number;
+  developer?: boolean;
+  ai?: string;
+  model?: string;
+  history?: boolean;
   theme: string;
   lang: string;
   accent: string;
@@ -98,6 +117,8 @@ export interface Prefs {
   approved: boolean;
 }
 export interface Library {
+  total?: number;
+  occupied?: [string, number][];
   prefs: Prefs;
   projects: Project[];
   saves: Save[];
@@ -111,7 +132,7 @@ export const blankProject: Project = {
   notes: "",
   tags: "",
   path: "",
-  color: "#8879fa",
+  color: "#148573",
   icon: "Layers",
   slots: 10,
   updated: 0,
@@ -195,4 +216,45 @@ export const defaults = [
 ];
 export function direction(lang: string) {
   return lang === "ar" ? "rtl" : "ltr";
+}
+
+export const scopes = ["project", "workspace", "applications", "custom"];
+export function selection(items: Item[], owned: number[], mode: string) {
+  return items.flatMap((item, n) =>
+    mode === "workspace" ||
+    (mode !== "custom" &&
+      owned.includes(n) &&
+      (mode !== "applications" || item.kind === "app"))
+      ? [n]
+      : [],
+  );
+}
+export function fuzzy(text: string, q: string) {
+  let offset = 0;
+  const value = text.toLowerCase();
+  for (const ch of q.trim().toLowerCase()) {
+    offset = value.indexOf(ch, offset) + 1;
+    if (!offset) return false;
+  }
+  return true;
+}
+export function confirmed(msg: string) {
+  return [
+    "Window positioned",
+    "Window detected",
+    "Reused window",
+    "Already open",
+  ].some((prefix) => msg.startsWith(prefix));
+}
+export function canRetry(msg: string) {
+  return (
+    !confirmed(msg) &&
+    ![
+      "Queued",
+      "Terminal requested",
+      "Open requested",
+      "CP-204",
+      "CP-205",
+    ].some((prefix) => msg.startsWith(prefix))
+  );
 }

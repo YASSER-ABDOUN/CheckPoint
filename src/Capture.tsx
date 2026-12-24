@@ -35,6 +35,8 @@ import {
 } from "./common";
 import {
   blankProject,
+  selection,
+  scopes,
   categories,
   toggle,
   type Item,
@@ -97,6 +99,22 @@ export function ProjectDialog() {
         on={p.favorite}
         change={(favorite) => patch({ favorite })}
       />
+      <Choice
+        label="Capture scope"
+        value={p.scope || "project"}
+        items={scopes}
+        change={(scope) => patch({ scope })}
+      />
+      {(["roots", "apps", "domains", "exclude"] as const).map((key) => (
+        <Field
+          key={key}
+          label={key}
+          value={(p[key] ?? []).join("\n")}
+          multi
+          change={(v) => patch({ [key]: v.split("\n") })}
+        />
+      ))}
+      <p>{t("Scope help")}</p>
       <details>
         <summary>{t("Capture preferences")}</summary>
         <p>{t("Project exclusions")}</p>
@@ -135,6 +153,7 @@ export function Line({ i }: { i: Item }) {
       <div className="grow">
         <b>{i.name || i.path}</b>
         <small className="path">
+          {i.browser && i.browser + " · " + i.profile?.slice(0, 6) + " · "}
           {i.path}
           {i.kind === "code" ? " · " + (i.line + 1) : ""}
           {i.group ? " · " + i.group : ""}
@@ -151,6 +170,8 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
     [selected, select] = useState<number[]>([]),
     [loading, load] = useState(false),
     [all, expand] = useState(true);
+  const [owned, mark] = useState<number[]>([]),
+    [scope, scopeTo] = useState("custom");
   const d = s.details;
   const patch = (v: Partial<Details>) =>
     save({ ...s, details: { ...d, ...v } });
@@ -158,9 +179,12 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
   async function scan(id: string) {
     load(true);
     try {
-      const data = await api<{ items: Item[]; git: string }>("scan", {
-        project: id,
-      });
+      const data = await api<{ items: Item[]; owned: number[]; git: string }>(
+        "scan",
+        {
+          project: id,
+        },
+      );
       save({
         ...s,
         project: id,
@@ -168,7 +192,10 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
         slot: id === s.project ? s.slot : 0,
         details: { ...d, git: data.git, shot: "", imported: false },
       });
-      select(data.items.map((_, i) => i));
+      const mode = lib!.projects.find((p) => p.id === id)?.scope || "workspace";
+      scopeTo(mode);
+      mark(data.owned ?? []);
+      select(selection(data.items, data.owned ?? [], mode));
     } catch (e) {
       fail(e);
     } finally {
@@ -236,9 +263,11 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
   }
   const slots = Array.from({ length: project.slots }, (_, i) => i + 1).filter(
     (n) =>
-      !lib!.saves.some(
-        (x) => x.project === project.id && x.slot === n && !x.deleted,
-      ),
+      lib!.occupied
+        ? !lib!.occupied.some(([key, slot]) => key === s.project && slot === n)
+        : !lib!.saves.some(
+            (x) => x.project === project.id && x.slot === n && !x.deleted,
+          ),
   );
   return (
     <Box
@@ -266,6 +295,15 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
           {!s.id && (
             <ProjectSelect value={project.id} change={(id) => void scan(id)} />
           )}
+          <Choice
+            label="Capture scope"
+            value={scope}
+            items={scopes}
+            change={(mode) => {
+              scopeTo(mode);
+              select(selection(s.items, owned, mode));
+            }}
+          />
           <div className="row wrap">
             <button onClick={() => select(s.items.map((_, i) => i))}>
               {t("Select all")}
@@ -296,6 +334,7 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
                               type="checkbox"
                               checked={selected.includes(n)}
                               onChange={() => {
+                                scopeTo("custom");
                                 select(toggle(selected, n));
                                 if (d.shot) patch({ shot: "" });
                               }}
@@ -304,6 +343,7 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
                           </label>
                           {k === "app" &&
                             prefs.shots &&
+                            !prefs.privacy &&
                             selected.includes(n) && (
                               <button
                                 title={t("Preview screenshot")}

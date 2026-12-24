@@ -23,7 +23,7 @@
         cursor: pointer;
       }
       button:hover {
-        background: #564bba;
+        background: #126d62;
       }
       label {
         display: block;
@@ -49,9 +49,18 @@
   <body>
     <h2>Checkpoint · Browser tabs</h2>
     <p>
-      Review regular windows. Query strings and fragments are removed. Check
-      titles and paths for private information.
+      Review regular windows. Strict removes queries and fragments. Check titles
+      and paths for private information.
     </p>
+    <button id="connect">Test connection</button> <span id="identity"></span>
+    <label
+      >URL privacy
+      <select id="mode">
+        <option value="strict">Strict</option>
+        <option value="balanced">Balanced · selected query fields</option>
+        <option value="full">Full approved URLs</option>
+      </select></label
+    >
     <label>Excluded hosts, separated by commas<input id="exclude" /></label>
     <button id="preview">Review open tabs</button>
     <button id="restore">Review restore</button>

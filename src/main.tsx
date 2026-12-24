@@ -19,8 +19,16 @@ import {
   X,
   ChevronRight,
   ArrowUpRight,
+  Archive,
+  BookOpen,
+  Activity,
+  HardDrive,
+  ArrowLeft,
+  ArrowRight,
+  Pin,
 } from "lucide-react";
-import { motion, MotionConfig } from "motion/react";
+import { Assistant, Diagnostics } from "./Support";
+import { articles } from "./knowledge";
 import {
   action,
   operations,
@@ -34,11 +42,15 @@ import {
   preference,
   run,
   pages,
-  rolling,
+  travel,
+  more,
+  toast,
+  mutate,
+  api,
   visible,
   type Page,
 } from "./store";
-import { keyName, direction } from "./model";
+import { keyName, direction, fuzzy } from "./model";
 import { SymbolIcon, Box, Confirmation, Loading } from "./common";
 import { Capture, Transfer, Saved, ProjectDialog } from "./Capture";
 import { DetailsDialog, Compare, RestoreDialog } from "./Restore";
@@ -60,10 +72,16 @@ const links = [
   Cog,
   CircleHelp,
   ShieldCheck,
+  Archive,
+  BookOpen,
+  Activity,
+  HardDrive,
 ];
 function Sidebar() {
   const { lib, page, project } = useApp(),
     p = lib!.prefs;
+  const [menu, setMenu] = useState("");
+  const target = lib!.projects.find((p) => p.id === menu);
   function link(name: Page) {
     const Icon = links[pages.indexOf(name)];
     return (
@@ -84,7 +102,26 @@ function Sidebar() {
         <img width="28" src={logo} alt="" />
         <strong>Checkpoint</strong>
       </div>
-      <nav>{pages.slice(0, 6).map(link)}</nav>
+      <nav>
+        <button
+          className="sidebarSearch"
+          onClick={() => modal("palette")}
+          title={t("Command palette")}
+        >
+          <Search />
+          <span className="grow">{t("Search")}</span>
+          {!p.collapsed && <kbd>{p.shortcuts[3]}</kbd>}
+        </button>
+        {[
+          pages[0],
+          pages[1],
+          pages[3],
+          pages[4],
+          pages[2],
+          pages[10],
+          pages[5],
+        ].map(link)}
+      </nav>
       <div className="row label">
         <span className="grow">{t("Projects")}</span>
         <button title={t("Create project")} onClick={() => modal("project")}>
@@ -94,27 +131,70 @@ function Sidebar() {
       <nav className="grow scroll">
         {lib!.projects
           .filter((p) => !p.archived)
+          .sort((a, b) => Number(b.favorite) - Number(a.favorite))
           .map((p) => (
             <button
               key={p.id}
               title={p.name}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.currentTarget.focus();
+                setMenu(p.id);
+              }}
               className={project === p.id ? "active" : ""}
               onClick={() => go("All Checkpoints", p.id)}
             >
               <SymbolIcon p={p} />
               <span>{p.name}</span>
+              {p.favorite && <Pin />}
             </button>
           ))}
       </nav>
       <nav className="bottom">
-        {pages.slice(6, 9).map(link)}
+        {target && (
+          <div
+            className="stack projectMenu"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setMenu("");
+            }}
+          >
+            <button
+              onClick={() => {
+                modal("project", undefined, target);
+                setMenu("");
+              }}
+            >
+              {t("Edit project")}
+            </button>
+            <button
+              onClick={() => {
+                void run(() =>
+                  mutate("project", {
+                    project: { ...target, favorite: !target.favorite },
+                  }),
+                );
+                setMenu("");
+              }}
+            >
+              {t(target.favorite ? "Unpin" : "Pin")}
+            </button>
+            <button onClick={() => setMenu("")}>{t("Close")}</button>
+          </div>
+        )}
+        {[pages[6], pages[11], pages[7], pages[8]].map(link)}
         <button
           className="privacy"
           title={t("Privacy")}
           onClick={() => go("Privacy")}
         >
           <ShieldCheck />
-          <span>{t("Local only")}</span>
+          <span>
+            {t(
+              p.ai && p.ai !== "offline" && !p.privacy
+                ? "Privacy"
+                : "Local only",
+            )}
+          </span>
         </button>
       </nav>
     </aside>
@@ -123,7 +203,54 @@ function Sidebar() {
 function Palette() {
   const [q, search] = useState("");
   const lib = useApp((s) => s.lib)!;
+  const [idx, index] = useState(0);
+  useEffect(() => {
+    if (q && lib.saves.length < (lib.total ?? 0)) void run(more);
+  }, [lib, q]);
   const rows = [
+    ...lib.projects.map((p) => ({
+      name: p.name,
+      fn: () => go("All Checkpoints", p.id),
+    })),
+    ...articles.map((a) => ({
+      name: t(a.title),
+      fn: () => {
+        go("Assistant");
+        set({ topic: a.title });
+      },
+    })),
+    ...[
+      "Appearance",
+      "Capture",
+      "Auto save",
+      "Shortcuts",
+      "AI Assistant",
+      "Restore",
+    ].map((section) => ({
+      name: t("Settings") + " / " + t(section),
+      fn: () => {
+        go("Settings");
+        set({ section });
+      },
+    })),
+    {
+      name: t("Create backup"),
+      fn: () => {
+        modal();
+        void run(async () => {
+          await api("backup");
+          toast("Done");
+        });
+      },
+    },
+    {
+      name: t("Run health check"),
+      fn: () => {
+        const latest = visible(lib)[0];
+        if (latest) modal("restore", latest);
+        else go("Home");
+      },
+    },
     ...["New Checkpoint", "Quick save", "Restore", "Create project"].map(
       (name, i) => ({
         name: t(name),
@@ -135,23 +262,49 @@ function Palette() {
     ),
     ...pages.map((name) => ({ name: t(name), fn: () => go(name) })),
     ...visible(lib).map((s) => ({
-      name: s.details.name,
+      name:
+        s.details.name +
+        " · " +
+        s.items
+          .slice(0, 4)
+          .map((i) => i.name)
+          .join(", "),
       fn: () => modal("details", s),
     })),
-  ].filter((r) => r.name.toLowerCase().includes(q.toLowerCase()));
+  ]
+    .filter((r) => fuzzy(r.name, q))
+    .slice(0, 60);
   return (
     <Box title="Command palette">
       <input
         autoFocus
         placeholder={t("Search")}
         value={q}
-        onChange={(e) => search(e.target.value)}
+        onChange={(e) => {
+          index(0);
+          search(e.target.value);
+        }}
         onKeyDown={(e) => {
-          if (e.key === "Enter") rows[0]?.fn();
+          if (e.key === "Enter") rows[idx]?.fn();
+          if (rows.length && ["ArrowDown", "ArrowUp"].includes(e.key)) {
+            e.preventDefault();
+            const n =
+              (idx + (e.key === "ArrowDown" ? 1 : -1) + rows.length) %
+              rows.length;
+            index(n);
+            document
+              .getElementById("option" + n)
+              ?.scrollIntoView({ block: "nearest" });
+          }
         }}
       />
       {rows.map((r, i) => (
-        <button className="start" key={i} onClick={r.fn}>
+        <button
+          id={"option" + i}
+          className={idx === i ? "start active" : "start"}
+          key={i}
+          onClick={r.fn}
+        >
           <ArrowUpRight />
           {r.name}
         </button>
@@ -217,22 +370,15 @@ function App() {
       window.removeEventListener("keydown", keys);
     };
   }, []);
-  const schedule = JSON.stringify(
-    lib?.projects
-      .filter((x) => x.auto && !x.archived)
-      .map((x) => [x.id, x.auto]) || [],
-  );
   useEffect(() => {
-    if (!p?.approved || p.paused) return;
-    const timers = (JSON.parse(schedule) as [string, number][]).map(
-      ([id, minutes]) =>
-        window.setInterval(
-          () => void run(() => rolling("auto", id)),
-          minutes * 60000,
-        ),
-    );
-    return () => timers.forEach(clearInterval);
-  }, [schedule, p?.paused, p?.approved]);
+    const stop = listen<string>("scheduled", ({ payload }) => {
+      if (payload) toast(payload);
+      void run(refresh);
+    });
+    return () => {
+      void stop.then((f) => f());
+    };
+  }, []);
   useEffect(() => {
     if (!p) return;
     const root = document.documentElement;
@@ -243,7 +389,10 @@ function App() {
       p.compact ? "compact" : "",
       p.reduced ? "reduced" : "",
     ].join(" ");
-    root.style.setProperty("--choice", p.accent);
+    root.style.setProperty(
+      "--choice",
+      p.accent === "#8476fa" ? "#108575" : p.accent,
+    );
   }, [p]);
   if (!lib || !p)
     return (
@@ -253,7 +402,7 @@ function App() {
     );
   const projectName = lib.projects.find((x) => x.id === project)?.name;
   return (
-    <MotionConfig reducedMotion={p.reduced ? "always" : "user"}>
+    <>
       <Sidebar />
       <main>
         <header className="row">
@@ -262,6 +411,20 @@ function App() {
             onClick={() => run(() => preference({ collapsed: !p.collapsed }))}
           >
             <PanelLeft />
+          </button>
+          <button
+            className="direction"
+            title={t("Back")}
+            onClick={() => travel(true)}
+          >
+            <ArrowLeft />
+          </button>
+          <button
+            className="direction"
+            title={t("Forward")}
+            onClick={() => travel(false)}
+          >
+            <ArrowRight />
           </button>
           <div className="row grow crumb">
             {t(page)}
@@ -300,27 +463,24 @@ function App() {
           >
             <Command />
           </button>
-          <button title={t("Settings")} onClick={() => go("Settings")}>
-            <Cog />
-          </button>
+
           <button className="primary" onClick={() => newSave()}>
             <Plus />
             {t("New Checkpoint")}
           </button>
         </header>
         <div className="scroll grow" key={page + project}>
-          <motion.div
-            className="content stack"
-            initial={{ y: 4, opacity: 0.5 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ duration: 0.16 }}
-          >
-            {pages.indexOf(page) >= 6 ? (
-              <Settings key={page} />
+          <div className="content stack">
+            {page === "Assistant" ? (
+              <Assistant />
+            ) : page === "Diagnostics" ? (
+              <Diagnostics />
+            ) : pages.indexOf(page) >= 6 && page !== "Archived" ? (
+              <Settings key={page + (get().section ?? "")} />
             ) : (
               <LibraryPage />
             )}
-          </motion.div>
+          </div>
         </div>
       </main>
       <Dialogs />
@@ -340,7 +500,7 @@ function App() {
           {busy ? <Loading /> : t(note)}
         </div>
       )}
-    </MotionConfig>
+    </>
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);

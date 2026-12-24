@@ -90,6 +90,22 @@ async function capture() {
         name: f.name,
         path: f.uri.fsPath,
       });
+  // VS Code supplies the current directory through shell integration.
+  // Never read shell history or issue terminal commands.
+  for (const terminal of v.window.terminals) {
+    const cwd = terminal.shellIntegration?.cwd;
+    if (
+      cwd?.scheme === "file" &&
+      valid(cwd.fsPath) &&
+      !items.some((i) => i.path === cwd.fsPath)
+    )
+      items.push({
+        kind: "code",
+        group: "folder",
+        name: "Terminal · " + path.basename(cwd.fsPath),
+        path: cwd.fsPath,
+      });
+  }
   for (const g of v.window.tabGroups.all)
     for (const tab of g.tabs) {
       const uri = tab.input?.uri;

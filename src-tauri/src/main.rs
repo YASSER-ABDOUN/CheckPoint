@@ -1,9 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod assistant;
+mod backup;
 mod bridge;
+mod catalog;
 mod commands;
 mod db;
 mod model;
 mod platform;
+mod scheduler;
 mod security;
 #[cfg(test)]
 mod tests;
@@ -59,15 +63,45 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![request])
         .setup(|app| {
+            scheduler::start(app.handle().clone());
+            let lang = bridge::db()
+                .and_then(|d| d.prefs())
+                .unwrap_or_default()
+                .lang;
+            let tr = |en, fr, ar| match lang.as_str() {
+                "fr" => fr,
+                "ar" => ar,
+                _ => en,
+            };
             let menu = MenuBuilder::new(app)
-                .text("open", "Open Checkpoint")
-                .text("quick", "Quick Save")
-                .text("last", "Restore Last Checkpoint")
-                .text("all", "Recent Checkpoints")
+                .text(
+                    "open",
+                    tr("Open Checkpoint", "Ouvrir Checkpoint", "فتح Checkpoint"),
+                )
+                .text("quick", tr("Quick Save", "Sauvegarde rapide", "حفظ سريع"))
+                .text(
+                    "last",
+                    tr(
+                        "Restore Last Checkpoint",
+                        "Restaurer le dernier point",
+                        "استعادة آخر نقطة",
+                    ),
+                )
+                .text(
+                    "all",
+                    tr("Recent Checkpoints", "Points récents", "النقاط الأخيرة"),
+                )
                 .separator()
-                .text("pause", "Pause / Resume Auto Save")
-                .text("settings", "Settings")
-                .text("quit", "Quit")
+                .text(
+                    "pause",
+                    tr(
+                        "Pause / Resume Auto Save",
+                        "Suspendre / reprendre",
+                        "إيقاف أو استئناف الحفظ",
+                    ),
+                )
+                .text("settings", tr("Settings", "Paramètres", "الإعدادات"))
+                .text("quit", tr("Quit", "Quitter", "خروج"))
                 .build()?;
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)

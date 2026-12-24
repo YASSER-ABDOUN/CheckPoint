@@ -6,23 +6,30 @@ import {
   CheckCircle2,
   RotateCw,
 } from "lucide-react";
-import { api, modal, run, ask, mutate, get, useApp, saveAction } from "./store";
-import { Line } from "./Capture";
 import {
-  Box,
-  Choice,
-  Counts,
-  Loading,
-  SymbolIcon,
-  time,
-  Toggle,
-} from "./common";
+  api,
+  modal,
+  run,
+  ask,
+  mutate,
+  refresh,
+  full,
+  go,
+  set,
+  get,
+  useApp,
+  saveAction,
+} from "./store";
+import { Line } from "./Capture";
+import { Box, Choice, Counts, Loading, SymbolIcon, time } from "./common";
 import { Restore, Menu } from "./Library";
 import {
   type Save,
   type Item,
   modes,
   matchesMode,
+  confirmed,
+  canRetry,
   toggle,
   differences,
 } from "./model";
@@ -102,8 +109,28 @@ export function Compare({ s, versions }: { s: Save; versions: boolean }) {
     if (versions)
       void run(async () => update(await api<Save[]>("versions", { id: s.id })));
   }, []);
-  const other = choices[idx],
-    diff = other && differences(s, other);
+  const [loaded, resolve] = useState<Save>();
+  const choice = choices[idx];
+  useEffect(() => {
+    let active = true;
+    resolve(undefined);
+    if (choice)
+      void run(async () => {
+        const v = await full(choice);
+        if (active) resolve(v);
+      });
+    return () => {
+      active = false;
+    };
+  }, [choice]);
+  if (choice && !loaded)
+    return (
+      <Box title="Compare">
+        <Loading />
+      </Box>
+    );
+  const other = loaded,
+    diff = differences(s, other ?? s);
   return (
     <Box title={versions ? "Versions" : "Compare"}>
       <h3>{s.details.name}</h3>
@@ -154,6 +181,15 @@ export function Compare({ s, versions }: { s: Save; versions: boolean }) {
     </Box>
   );
 }
+type Identity = { publisher: string; digest: string; path: string };
+type Candidate = {
+  index: number;
+  token: string;
+  path: string;
+  before?: Identity;
+  after?: Identity;
+};
+type Temporary = { item: Item; token: string };
 type Status = { ok: boolean; msg: string };
 export function RestoreDialog({ s }: { s: Save }) {
   const prefs = useApp((st) => st.lib!.prefs);
@@ -165,8 +201,11 @@ export function RestoreDialog({ s }: { s: Save }) {
     [report, record] = useState<Record<number, Status>>({}),
     [busy, wait] = useState(false),
     [mapping, map] = useState<{ index: number; apps: Item[] }>(),
-    [companion, send] = useState(false),
+    [review, show] = useState<Candidate>(),
+    [temp, apply] = useState<Record<number, Temporary>>({}),
+    [running, start] = useState(-1),
     [done, finish] = useState(false);
+  const [git, compare] = useState<string | null>();
   const stop = useRef(false);
   function pick(m: number, list = status) {
     change(m);
@@ -182,29 +221,66 @@ export function RestoreDialog({ s }: { s: Save }) {
       const res = await api<Status[]>("preview", { id: s.id });
       states(res);
       pick(mode, res);
+      if (s.details.git && prefs.developer)
+        compare(await api<string | null>("compareGit", { id: s.id }));
     });
   }, [s.updated]);
-  async function locate(index: number, item?: Item) {
-    if (s.items[index].kind === "app" && !item) {
+  async function inspect(index: number, source = "pick") {
+    if (source === "scan") {
       const { items } = await api<{ items: Item[] }>("scan", {
         project: s.project,
       });
       map({ index, apps: items.filter((i) => i.kind === "app") });
       return;
     }
-    await mutate(item ? "map" : "locate", { id: s.id, index, item });
+    const result = await api<Candidate>("review", { id: s.id, index, source });
+    show({ ...result, index });
     map(undefined);
-    modal(
-      "restore",
-      get().lib!.saves.find((v) => v.id === s.id),
-    );
+  }
+  async function approve(persist: boolean) {
+    if (
+      !review ||
+      !(await ask(
+        t(
+          persist
+            ? "Replace this reference permanently?"
+            : "Trust this reference for this restore?",
+        ),
+      ))
+    )
+      return;
+    const next = await api<Temporary | null>("approve", {
+      token: review.token,
+      persist,
+    });
+    show(undefined);
+    if (!next) {
+      await mutateRefresh();
+      return;
+    }
+    const n = review.index;
+    apply({ ...temp, [n]: next });
+    states(status.map((v, i) => (i === n ? { ok: true, msg: "Ready" } : v)));
+    select([...new Set([...chosen, n])]);
+  }
+  async function mutateRefresh() {
+    await refresh();
+    apply({});
+    record({});
+    modal("restore", await api<Save>("full", { id: s.id }));
+  }
+  function help(code: string) {
+    go("Assistant");
+    set({ topic: code });
   }
   async function restore(indices: number[]) {
     if (
       (prefs.confirm ||
         s.details.imported ||
         indices.some(
-          (n) => s.items[n].kind === "tab" || s.items[n].kind === "document",
+          (n) =>
+            s.items[n].kind === "tab" ||
+            ["terminal", "document"].includes(s.items[n].kind),
         )) &&
       !(await ask(
         t("Open selected resources? Only continue if you trust them.") +
@@ -219,25 +295,50 @@ export function RestoreDialog({ s }: { s: Save }) {
     finish(false);
     record({});
     let success = 0;
+    const id = crypto.randomUUID();
+    const codes: string[] = [];
     const pending = new Set(indices.sort((a, b) => a - b));
     while (pending.size && !stop.current) {
       const index = [...pending][0],
         kind = s.items[index].kind;
-      const bridge = kind === "code" || (companion && kind === "tab");
+      start(index);
+      const bridge = kind === "code" || kind === "tab";
       const batch = bridge
         ? [...pending].filter((n) => s.items[n].kind === kind)
         : [index];
       let state: Status;
       try {
         const msg = bridge
-          ? (await api("send", { id: s.id, indices: batch, kind }),
-            t("Ready in companion for 10 minutes"))
-          : await api<string>("restore", { id: s.id, index });
-        state = { ok: true, msg };
-        success++;
+          ? (await api("send", {
+              id: s.id,
+              updated: s.updated,
+              indices: batch,
+              kind,
+              tokens: batch.map((n) => temp[n]?.token || ""),
+            }),
+            "Queued")
+          : await api<string>("restore", {
+              id: s.id,
+              index,
+              updated: s.updated,
+              run: id,
+              token: temp[index]?.token || "",
+            });
+        state = { ok: confirmed(msg), msg };
+        if (state.ok) success += batch.length;
       } catch (e) {
         state = { ok: false, msg: typeof e === "string" ? e : "Failed" };
       }
+      codes.push(
+        state.msg.match(/^CP-\d{3}/)?.[0] ??
+          (state.ok
+            ? "Confirmed"
+            : state.msg === "Cancelled"
+              ? "Cancelled"
+              : canRetry(state.msg)
+                ? "Failed"
+                : "Requested"),
+      );
       for (const n of batch) pending.delete(n);
       record((prev) => ({
         ...prev,
@@ -253,11 +354,14 @@ export function RestoreDialog({ s }: { s: Save }) {
     }));
     wait(false);
     finish(true);
-    if (success) await mutate("restored", { id: s.id });
+    start(-1);
+    set({ report: { id: s.id, codes } });
+    if (success === indices.length && success > 0)
+      await mutate("restored", { id: s.id });
   }
   const retry = Object.keys(report)
     .map(Number)
-    .filter((n) => !report[n].ok);
+    .filter((n) => !report[n].ok && canRetry(report[n].msg));
   return (
     <Box title="Restore preview" locked={busy}>
       <h3>{s.details.name}</h3>
@@ -266,6 +370,17 @@ export function RestoreDialog({ s }: { s: Save }) {
           "Checkpoint reopens supported references and layouts. It cannot recover unsaved edits or memory.",
         )}
       </p>
+      {status.some((i) => i.msg === "Application updated") && (
+        <p className="warning">{t("Update explanation")}</p>
+      )}
+      {git && (
+        <details className="warning">
+          <summary>{t("Git context changed")}</summary>
+          <pre>{s.details.git}</pre>
+          <hr />
+          <pre>{git}</pre>
+        </details>
+      )}
       {s.details.imported && (
         <p className="warning">
           {t(
@@ -281,20 +396,82 @@ export function RestoreDialog({ s }: { s: Save }) {
             items={modes.map((m, n) => [String(n), t(m)])}
             change={(v) => pick(Number(v))}
           />
-          {s.items.some((i) => i.kind === "tab") && (
-            <Toggle
-              label="Use browser companion for groups and pinned tabs"
-              on={companion}
-              change={send}
-            />
-          )}
         </>
+      )}
+      <div className="row wrap">
+        <b className="grow">
+          {done
+            ? Object.values(report).filter((r) => r.ok).length
+            : status.filter((v) => v.ok).length}{" "}
+          / {done ? Object.keys(report).length : s.items.length}{" "}
+          {t(done ? "Confirmed" : "Ready")}
+        </b>
+        {!done && !busy && (
+          <button onClick={() => pick(0)}>{t("Restore available")}</button>
+        )}
+        {!busy && (
+          <button
+            onClick={() =>
+              help(
+                Object.values(report)
+                  .find((v) => !v.ok)
+                  ?.msg.split(" · ")[0] ||
+                  status.find((v) => !v.ok)?.msg ||
+                  "Restore",
+              )
+            }
+          >
+            {t("Assistant")}
+          </button>
+        )}
+      </div>
+      {review && (
+        <section className="panel stack">
+          <h3>{t("Review changes")}</h3>
+          {[review.before, review.after].map(
+            (a, n) =>
+              a && (
+                <div key={n}>
+                  <b>{t(n ? "New identity" : "Saved identity")}</b>
+                  <p className={!a.publisher ? "warning" : ""}>
+                    {a.publisher || t("Publisher unverified")}
+                  </p>
+                  <small dir="ltr" className="path">
+                    {a.path}
+                    <br />
+                    SHA-256 · {a.digest}
+                  </small>
+                </div>
+              ),
+          )}
+          {!review.after && <p dir="ltr">{review.path}</p>}
+          <div className="row wrap">
+            <button onClick={() => show(undefined)}>{t("Cancel")}</button>
+            <button
+              className="surface"
+              onClick={() => run(() => approve(false))}
+            >
+              {t("Use once")}
+            </button>
+            {s.kind === "manual" && !s.details.protected && (
+              <button
+                className="primary"
+                onClick={() => run(() => approve(true))}
+              >
+                {t("Approve and save")}
+              </button>
+            )}
+          </div>
+        </section>
       )}
       {mapping && (
         <section className="panel">
           <h3>{t("Choose an open app")}</h3>
           {mapping.apps.map((i, n) => (
-            <button key={n} onClick={() => run(() => locate(mapping.index, i))}>
+            <button
+              key={n}
+              onClick={() => run(() => inspect(mapping.index, i.key))}
+            >
               <Line i={i} />
             </button>
           ))}
@@ -304,11 +481,19 @@ export function RestoreDialog({ s }: { s: Save }) {
       {busy && (
         <progress max={chosen.length} value={Object.keys(report).length} />
       )}
-      {done && <h3>{t("Restoration report")}</h3>}
+      {done && (
+        <>
+          <h3>{t("Restoration report")}</h3>
+          {Object.values(report).some((v) => !v.ok) && (
+            <p>{t("Partial instructions")}</p>
+          )}
+        </>
+      )}
       {status.length < s.items.length ? (
         <Loading />
       ) : (
         s.items.map((i, n) => {
+          i = temp[n]?.item ?? i;
           const state = report[n] || status[n];
           if (done && !report[n]) return null;
           return (
@@ -317,7 +502,7 @@ export function RestoreDialog({ s }: { s: Save }) {
                 {!done && (
                   <input
                     type="checkbox"
-                    disabled={busy || !state.ok}
+                    disabled={busy || !state.ok || !!review}
                     checked={chosen.includes(n)}
                     onChange={() => {
                       select(toggle(chosen, n));
@@ -333,20 +518,37 @@ export function RestoreDialog({ s }: { s: Save }) {
                 }
               >
                 {!state.ok ? <AlertTriangle /> : report[n] && <CheckCircle2 />}
-                {t(state.msg)}
+                {running === n
+                  ? t("Launch requested")
+                  : state.msg.split(" · ").map(t).join(" · ")}
               </small>
-              {!state.ok &&
+              {!busy &&
                 !done &&
-                s.kind === "manual" &&
-                !s.details.protected &&
-                i.kind !== "code" && (
-                  <button
-                    className="surface"
-                    onClick={() => run(() => locate(n))}
-                  >
-                    {t("Locate")}
+                !state.ok &&
+                (i.kind === "tab" || state.msg === "Transfer expired" ? (
+                  <button onClick={() => go("Integrations")}>
+                    {t("Integrations")}
                   </button>
-                )}
+                ) : (
+                  <div className="stack">
+                    {i.kind === "app" && (
+                      <>
+                        <button
+                          className="surface"
+                          onClick={() => run(() => inspect(n, "current"))}
+                        >
+                          {t("Review changes")}
+                        </button>
+                        <button onClick={() => run(() => inspect(n, "scan"))}>
+                          {t("Choose an open app")}
+                        </button>
+                      </>
+                    )}
+                    <button onClick={() => run(() => inspect(n))}>
+                      {t("Locate")}
+                    </button>
+                  </div>
+                ))}
             </div>
           );
         })
@@ -357,6 +559,7 @@ export function RestoreDialog({ s }: { s: Save }) {
           <button
             onClick={() => {
               stop.current = true;
+              void run(() => api("cancel"));
             }}
           >
             {t("Cancel")}
@@ -376,7 +579,7 @@ export function RestoreDialog({ s }: { s: Save }) {
         ) : (
           <button
             className="primary"
-            disabled={!chosen.length}
+            disabled={!chosen.length || !!review}
             onClick={() => run(() => restore(chosen))}
           >
             {t("Restore")} · {chosen.length}

@@ -7,14 +7,21 @@ npm.cmd run build
 npm.cmd run lint
 npm.cmd test
 node tests/ui-smoke.mjs
-cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+Set-Location src-tauri
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo test --bin checkpoint benchmark_library -- --ignored --nocapture
+cargo audit
+Set-Location ..
 npm.cmd audit
-cargo audit --file src-tauri/Cargo.lock
 npm.cmd run tauri build -- --bundles nsis
 ```
 
 The fixture smoke requires Google Chrome and a built frontend. Install cargo-audit with cargo install cargo-audit --locked if needed. The first build needs network access for package registries and installer tools. Bundled assets include Inter and JetBrains Mono from Fontsource. See their package licenses and the dependency lockfiles. Distribution licensing and signing need review before publication.
 
 Keep build products, local tools, real databases and test screenshots out of source control. Use disposable Windows profiles for end-to-end native tests. Do not use a production profile as a test fixture.
+
+Use node tests/companions.mjs after building the release executable. The native fixture sets LOCALAPPDATA to a disposable directory. The optional tests/desktop-smoke.ps1 checks the executable with Windows UI Automation and a disposable WebView2 profile. Close the app before that check. No live workspace scan is required. See [test results](testing.md).
+
+The installer is per-user and expects Evergreen WebView2 on the target. Exit Checkpoint and finish companion transfers before upgrading. Preserve the user data directory. Re-register integrations after executable path changes. Before removal, disable launch at sign-in, unregister companion hosts and remove the optional provider key. Back up first. Uninstall through Windows Settings. Delete only intentionally retired user data after verifying backups. Signing and upgrade tests are prerequisites for public distribution.

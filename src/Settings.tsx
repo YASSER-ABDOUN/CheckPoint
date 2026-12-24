@@ -16,6 +16,7 @@ import {
   preference,
   ask,
   modal,
+  set,
   current,
   newSave,
   toast,
@@ -31,6 +32,7 @@ import {
   blankProject,
 } from "./model";
 import { t } from "./locale";
+import { Backups, Connections } from "./Support";
 import logo from "./assets/logo.svg";
 const sections = [
   "General",
@@ -42,7 +44,11 @@ const sections = [
   "Integrations",
   "Shortcuts",
   "Storage",
+  "Projects",
+  "AI Assistant",
+  "Diagnostics",
   "Help",
+  "About",
 ];
 const names = [
   "New Checkpoint",
@@ -180,10 +186,11 @@ export function Welcome() {
 export function Settings() {
   const { lib, page } = useApp();
   const [section, choose] = useState<string>(
-    page === "Settings" ? "General" : page,
+    page === "Settings" ? get().section || "General" : page,
   );
   const [p, change] = useState(lib!.prefs),
     [project, pick] = useState(current().id),
+    [epoch, renew] = useState(0),
     [extension, ext] = useState(""),
     [browser, browse] = useState("chrome");
   const pr = lib!.projects.find((x) => x.id === project)!;
@@ -208,7 +215,13 @@ export function Settings() {
           <button
             key={k}
             className={section === k ? "active" : ""}
-            onClick={() => choose(k)}
+            onClick={() =>
+              k === "Diagnostics"
+                ? go("Diagnostics")
+                : k === "Projects"
+                  ? go("Projects")
+                  : choose(k)
+            }
           >
             {t(k)}
           </button>
@@ -260,7 +273,7 @@ export function Settings() {
             <Field
               label="Accent"
               type="color"
-              value={p.accent}
+              value={p.accent === "#8476fa" ? "#108575" : p.accent}
               change={(accent) => patch({ accent })}
             />
             {bool("reduced", "Reduced motion")}
@@ -276,6 +289,24 @@ export function Settings() {
               value={String(p.mode)}
               items={modes.map((m, i) => [String(i), t(m)])}
               change={(v) => patch({ mode: Number(v) })}
+            />
+            <Choice
+              label="Activation"
+              value={p.strategy ?? "adaptive"}
+              items={["adaptive", "direct"]}
+              change={(strategy) => patch({ strategy })}
+            />
+            <Choice
+              label="Layout"
+              value={p.layout ?? "adapt"}
+              items={["adapt", "original", "none", "current"]}
+              change={(layout) => patch({ layout })}
+            />
+            <Field
+              label="Timeout (3–90 s)"
+              type="number"
+              value={String(p.timeout ?? 18)}
+              change={(v) => patch({ timeout: +v })}
             />
             {bool("position", "Restore window positions")}
             {bool("reuse", "Reuse open windows")}
@@ -346,6 +377,14 @@ export function Settings() {
         )}
         {section === "Privacy" && (
           <>
+            {bool("privacy", "Privacy mode")}
+            <p>{t("Privacy summary")}</p>
+            <Field
+              label="Allowed applications"
+              multi
+              value={(p.allow ?? []).join("\n")}
+              change={(v) => patch({ allow: v ? v.split("\n") : [] })}
+            />
             <p>
               {t(
                 "Metadata stays on this PC, protected by your Windows account. Anyone using your unlocked account can access it.",
@@ -394,7 +433,8 @@ export function Settings() {
         )}
         {section === "Integrations" && (
           <>
-            <h3>Chrome · Edge</h3>
+            <h3>Chrome · Edge · Brave</h3>
+            <Connections browser={browser} epoch={epoch} />
             <p>
               {t(
                 "Load extensions/browser unpacked, enable tabs in Capture and register its ID here.",
@@ -404,7 +444,7 @@ export function Settings() {
               label="Browser"
               value={browser}
               change={browse}
-              items={["chrome", "edge"]}
+              items={["chrome", "edge", "brave"]}
             />
             <Field label="Extension ID" value={extension} change={ext} />
             <button
@@ -413,6 +453,7 @@ export function Settings() {
               onClick={() =>
                 run(async () => {
                   await api("register", { browser, extension });
+                  renew(epoch + 1);
                   toast("Done");
                 })
               }
@@ -420,6 +461,7 @@ export function Settings() {
               {t("Register")}
             </button>
             <h3>Visual Studio Code · Git</h3>
+            {bool("developer", "Developer mode")}
             <p>
               {t(
                 "Install extensions/vscode, set checkpoint.executable and enable editors in Capture. Use Checkpoint commands in VS Code.",
@@ -462,11 +504,21 @@ export function Settings() {
           <>
             <h3>SQLite · {(lib!.bytes / 1048576).toFixed(2)} MB</h3>
             <small className="path">%LOCALAPPDATA%\\app.checkpoint.local</small>
-            <p>
-              {t(
-                "Backups require the original Windows account. Export individual checkpoints to move between computers.",
-              )}
-            </p>
+            <Backups />
+            <div className="pair">
+              <Field
+                type="number"
+                label="Backup hours"
+                value={String(p.backupHours ?? 0)}
+                change={(v) => patch({ backupHours: +v })}
+              />
+              <Field
+                type="number"
+                label="Keep backups"
+                value={String(p.backupKeep ?? 5)}
+                change={(v) => patch({ backupKeep: +v })}
+              />
+            </div>
             <button
               className="surface"
               onClick={() =>
@@ -483,9 +535,70 @@ export function Settings() {
             </button>
           </>
         )}
-        {section === "Help" && (
+        {section === "AI Assistant" && (
           <>
-            <h3>Checkpoint 0.1.0</h3>
+            <Choice
+              label="Provider"
+              value={p.ai ?? "offline"}
+              items={[
+                "offline",
+                ["ollama", "Ollama · 127.0.0.1"],
+                ["openai", "OpenAI · api.openai.com"],
+              ]}
+              change={(ai) => patch({ ai, model: "" })}
+            />
+            {p.ai && p.ai !== "offline" && (
+              <Field
+                label="Model"
+                value={p.model ?? ""}
+                change={(model) => patch({ model })}
+              />
+            )}
+            {p.ai === "openai" && (
+              <>
+                <p>{t("Key help")}</p>
+                <div className="row">
+                  {[false, true].map((remove) => (
+                    <button
+                      key={String(remove)}
+                      className="surface"
+                      onClick={() =>
+                        run(async () => {
+                          if (remove && !(await ask(t("Remove key") + "?")))
+                            return;
+                          await api("credential", { remove });
+                          toast("Done");
+                        })
+                      }
+                    >
+                      {t(remove ? "Remove key" : "Set API key")}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {bool("history", "Session history")}
+            <button
+              className="surface"
+              onClick={() =>
+                run(async () => {
+                  await apply();
+                  go("Assistant");
+                  set({ topic: "Test connection" });
+                })
+              }
+            >
+              {t("Test connection")}
+            </button>
+            <p>{t("Review help")}</p>
+          </>
+        )}
+        {(section === "Help" || section === "About") && (
+          <>
+            <h3>Checkpoint 0.2.0</h3>
+            <button className="surface" onClick={() => go("Assistant")}>
+              {t("Assistant")}
+            </button>
             <p>{t("Save your work. Resume your world.")}</p>
             <p>
               {t(

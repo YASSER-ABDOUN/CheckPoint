@@ -182,3 +182,177 @@ fn missing_resource() -> Res<()> {
     .is_err());
     Ok(())
 }
+
+#[test]
+#[ignore = "synthetic load benchmark"]
+fn benchmark_library() -> Res<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Db::open(&tmp.path().join("bench.sqlite"))?;
+    let tx = db.0.unchecked_transaction().unwrap();
+    for n in 0..100 {
+        let project = if n == 0 {
+            db.projects()?[0].id.clone()
+        } else {
+            db.project(Project {
+                name: format!("P{n}"),
+                ..Default::default()
+            })?
+        };
+        for j in 1..=10 {
+            let s = Save {
+                project: project.clone(),
+                slot: j,
+                kind: "manual".into(),
+                details: Details {
+                    name: format!("Session {n}-{j}"),
+                    shot: "X".repeat(8192),
+                    ..Default::default()
+                },
+                items: (0..11)
+                    .map(|i| Item {
+                        kind: "document".into(),
+                        name: format!("File {i}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            db.write_in_transaction(s, "Created")?;
+        }
+    }
+    tx.commit().unwrap();
+    let start = std::time::Instant::now();
+    let legacy = db
+        .ids()?
+        .into_iter()
+        .map(|k| db.raw_save(&k))
+        .collect::<Res<Vec<_>>>()?;
+    let old = start.elapsed();
+    let begin = std::time::Instant::now();
+    let first = db.library()?;
+    let new = begin.elapsed();
+    println!(
+        "100 projects 1000 saves 11000 references. Legacy {:?} {} bytes, first page {:?} {} bytes",
+        old,
+        serde_json::to_vec(&legacy).unwrap().len(),
+        new,
+        serde_json::to_vec(&first).unwrap().len()
+    );
+    assert_eq!(first.saves.len(), 40);
+    assert_eq!(first.total, 1000);
+    Ok(())
+}
+
+#[test]
+fn scope_and_url_modes() {
+    let p = Project {
+        path: r"C:\work".into(),
+        apps: vec!["brave.exe".into()],
+        domains: vec!["example.test".into()],
+        ..Default::default()
+    };
+    for (kind, path, owns) in [
+        ("folder", r"C:\work\notes", true),
+        ("folder", r"C:\work2", false),
+        ("folder", r"C:\work\..\private", false),
+        ("tab", "https://docs.example.test/", true),
+        ("tab", "https://evil-example.test/", false),
+    ] {
+        let i = Item {
+            kind: kind.into(),
+            path: path.into(),
+            ..Default::default()
+        };
+        assert_eq!(p.includes(&i, "project"), owns);
+        assert!(!p.includes(&i, "custom"));
+    }
+    let sample = "https://example.test/?page=5&ref=manual#intro";
+    assert_eq!(
+        sanitize_url(sample, "strict").unwrap(),
+        "https://example.test/"
+    );
+    assert_eq!(
+        sanitize_url(sample, "balanced").unwrap(),
+        "https://example.test/?page=5"
+    );
+    assert_eq!(sanitize_url(sample, "full").unwrap(), sample);
+    assert!(sanitize_url("https://example.test/?token=private", "full").is_none());
+}
+#[test]
+fn schema_and_integrity() -> Res<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("v1.sqlite");
+    let c = rusqlite::Connection::open(&file).unwrap();
+    c.execute_batch(include_str!("../migrations/001.sql"))
+        .unwrap();
+    drop(c);
+    let db = Db::open(&file)?;
+    let key = db.write(
+        Save {
+            project: db.projects()?[0].id.clone(),
+            kind: "manual".into(),
+            details: Details {
+                name: "upgrade".into(),
+                ..Default::default()
+            },
+            items: vec![Item {
+                kind: "folder".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        "Created",
+    )?;
+    db.0.execute("DELETE FROM items WHERE owner=?", [&key])
+        .unwrap();
+    assert!(db.save(&key).is_err());
+    Ok(())
+}
+#[test]
+fn concurrent_project_jobs() -> Res<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("jobs.sqlite");
+    let db = Db::open(&file)?;
+    let mut a = db.projects()?[0].clone();
+    a.auto = 5;
+    db.project(a.clone())?;
+    let mut b = a.clone();
+    b.id.clear();
+    b.name = "Second".into();
+    b.id = db.project(b.clone())?;
+    db.put(
+        "prefs",
+        &Prefs {
+            approved: true,
+            ..Default::default()
+        },
+    )?;
+    let mut work = vec![];
+    for (p, kind) in [
+        (a.clone(), "quick"),
+        (a.clone(), "auto"),
+        (b, "manual"),
+        (a, "auto"),
+    ] {
+        let path = file.clone();
+        work.push(std::thread::spawn(move || {
+            Db::open(&path)?.write(
+                Save {
+                    project: p.id,
+                    kind: kind.into(),
+                    details: Details {
+                        name: kind.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                "Created",
+            )
+        }));
+    }
+    for job in work {
+        job.join().unwrap()?;
+    }
+    assert_eq!(db.ids()?.len(), 3);
+    Ok(())
+}

@@ -1,27 +1,25 @@
-import { useState, type MouseEvent } from "react";
+import { useState, useEffect, type MouseEvent } from "react";
 import {
   Play,
   Star,
-  Pin,
   Lock,
   Ellipsis,
   Plus,
-  ArrowRight,
   Upload,
-  Save as Disk,
   Zap,
-  FolderPlus,
   LayoutGrid,
   List,
-  Clock,
   History,
   Pencil,
   Archive,
   ArchiveRestore,
   Trash2,
   Copy,
-  ShieldAlert,
-  ChevronRight,
+  PanelRight,
+  PanelRightClose,
+  CheckCircle2,
+  Pin,
+  ScanLine,
 } from "lucide-react";
 import {
   useApp,
@@ -29,7 +27,9 @@ import {
   set,
   modal,
   go,
-  current,
+  full,
+  more,
+  refresh,
   mutate,
   run,
   ask,
@@ -39,10 +39,10 @@ import {
   action,
   api,
 } from "./store";
-import { Counts, SymbolIcon, time, Empty, Glyph } from "./common";
+import { Loading, SymbolIcon, time, Empty, Glyph } from "./common";
 import { type Save, type Project } from "./model";
 import { t } from "./locale";
-import scene from "./assets/ridge.svg";
+import { Line } from "./Capture";
 const availability = new Map<string, boolean>();
 function badge(s: Save) {
   return s.kind === "manual"
@@ -121,195 +121,266 @@ export function Menu({ s }: { s: Save }) {
     </div>
   );
 }
-export function Card({ s }: { s: Save }) {
-  const p = useApp((st) => st.lib!.projects.find((p) => p.id === s.project))!,
-    d = s.details;
+function Row({
+  s,
+  checked,
+  mark,
+  selected,
+}: {
+  s: Save;
+  checked: boolean;
+  mark: () => void;
+  selected?: string;
+}) {
+  const project = get().lib!.projects.find((p) => p.id === s.project);
+  const d = s.details,
+    ready = availability.get(s.id + s.updated);
   return (
     <article
-      className="card"
+      className={"entry row " + (s.id === selected ? "selected" : "")}
       onContextMenu={(e) => {
         e.preventDefault();
-        e.currentTarget
-          .querySelector<HTMLButtonElement>(".menu>button")
-          ?.click();
+        const b =
+          e.currentTarget.querySelector<HTMLButtonElement>(".menu>button");
+        b?.focus();
+        b?.click();
       }}
     >
-      <div className="row">
-        <span className={"badge " + s.kind}>{badge(s)}</span>
-        <span className="grow" />
-        {availability.get(s.id + s.updated) === false && (
-          <span className="warning" title={t("Missing or unsupported path")}>
-            <ShieldAlert size={16} />
-          </span>
-        )}
-        {d.imported && <ShieldAlert className="warning" />}
-        {d.pinned && <Pin />}
-        {d.protected && <Lock />}
-        <button
-          title={t("Favorites")}
-          disabled={d.protected}
-          aria-pressed={d.favorite}
-          onClick={() => run(() => saveAction(s, "favorite"))}
-        >
-          <Star className={d.favorite ? "gold" : ""} />
-        </button>
-      </div>
-      <button className="cardinfo" onClick={() => modal("details", s)}>
-        <div className="row">
-          {d.shot ? (
-            <img
-              loading="lazy"
-              className="thumb"
-              src={"data:image/jpeg;base64," + d.shot}
-            />
-          ) : (
-            <SymbolIcon p={p} />
-          )}
-          <div className="grow">
-            <h3>{d.name}</h3>
-            <small>{p.name}</small>
-          </div>
-        </div>
-        <p>{d.next || d.notes || d.description || time(s.updated)}</p>
-        <Counts s={s} />
-      </button>
-      <div className="row">
-        <span className="row grow muted" title={time(s.updated)}>
-          {s.items
-            .filter((i) => i.kind === "app")
-            .slice(0, 2)
-            .map((i, j) => (
-              <Glyph key={j} i={i} />
-            ))}
-          {time(s.updated, true)}
+      <input
+        type="checkbox"
+        aria-label={d.name}
+        checked={checked}
+        onChange={mark}
+      />
+      <button
+        className="row grow entryTitle start"
+        onDoubleClick={() => modal("details", s)}
+        onClick={() => set({ selected: s.id })}
+      >
+        {project && <SymbolIcon p={project} />}
+        <span className="grow">
+          <b>
+            {d.pinned && <Pin />}
+            {d.protected && <Lock />}
+            {d.name}
+          </b>
+          <small>
+            {project?.name} · {badge(s)}
+            {d.next || d.notes ? " / " + (d.next || d.notes) : ""}
+          </small>
         </span>
-        {s.deleted ? (
-          <button onClick={() => run(() => saveAction(s, "Recover"))}>
-            {t("Recover")}
+        <span
+          className="row count"
+          title={s.items
+            .map((i) => i.name)
+            .slice(0, 8)
+            .join(", ")}
+        >
+          {s.items.slice(0, 3).map((i, n) => (
+            <Glyph key={n} i={i} />
+          ))}
+          {s.items.length}
+        </span>
+        <small title={time(s.updated)}>{time(s.updated, true)}</small>
+      </button>
+      {ready !== undefined && (
+        <span
+          title={t(ready ? "Ready" : "Needs attention")}
+          className={ready ? "success" : "warning"}
+        >
+          {ready ? <CheckCircle2 size={14} /> : "!"}
+        </span>
+      )}
+      {!s.deleted ? (
+        <>
+          <button
+            title={t("Favorites")}
+            disabled={d.protected}
+            onClick={() => run(() => saveAction(s, "favorite"))}
+          >
+            <Star className={d.favorite ? "gold" : ""} />
           </button>
-        ) : (
-          <>
-            <button className="soft" onClick={() => modal("restore", s)}>
-              <Play />
-              {t("Restore")}
-            </button>
-            <Menu s={s} />
-          </>
-        )}
-      </div>
+          <button
+            title={t("Restore preview")}
+            onClick={() => modal("restore", s)}
+          >
+            <Play />
+          </button>
+          <Menu s={s} />
+        </>
+      ) : (
+        <button onClick={() => run(() => saveAction(s, "Recover"))}>
+          {t("Recover")}
+        </button>
+      )}
     </article>
   );
 }
-function Home({ saves }: { saves: Save[] }) {
-  const { lib, busy } = useApp();
-  const last = saves[0],
-    d = last?.details,
-    p = lib!.projects.find((p) => p.id === last?.project) ?? current();
-  const favorites = lib!.projects.filter((p) => p.favorite && !p.archived);
+function Inspector({ s }: { s: Save }) {
+  const [loaded, show] = useState<Save>(),
+    [health, report] = useState<{ ok: boolean; msg: string }[]>();
+  const [width, resize] = useState(
+    Number(localStorage.getItem("inspection")) || 324,
+  );
+  const [issue, error] = useState(false);
+  useEffect(() => {
+    let active = true;
+    error(false);
+    show(undefined);
+    report(undefined);
+    void full(s)
+      .then((data) => {
+        if (active) show(data);
+      })
+      .catch(() => {
+        if (active) error(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [s]);
+  const d = loaded?.details;
+  function adjust(n: number) {
+    const w = Math.max(254, Math.min(n, 500));
+    resize(w);
+    localStorage.setItem("inspection", String(w));
+  }
   return (
-    <>
-      <h2>{t("Continue working")}</h2>
-      <section className="hero">
-        <img alt="" className="scene" src={scene} />
-        <div className="stack">
-          <div className="row muted">
-            <SymbolIcon p={p} />
-            {p.name}
-            {last && (
-              <>
-                {" "}
-                · <Clock size={14} />
-                {time(last.updated, true)}
-              </>
+    <section className="inspector" style={{ width }}>
+      <div
+        className="grip"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t("Details")}
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (["ArrowLeft", "ArrowRight"].includes(e.key))
+            adjust(
+              width +
+                (e.key === "ArrowLeft" ? 20 : -20) *
+                  (document.dir === "rtl" ? -1 : 1),
+            );
+        }}
+        onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId))
+            adjust(document.dir === "rtl" ? e.clientX : innerWidth - e.clientX);
+        }}
+      />
+      <div className="stack scroll inspectBody">
+        {issue ? (
+          <p className="warning">{t("CP-101")}</p>
+        ) : !loaded || !d ? (
+          <Loading />
+        ) : (
+          <>
+            <div className="row">
+              <small className="grow">
+                {t("Details")} / {badge(loaded)}
+              </small>
+              {!s.deleted && <Menu s={loaded} />}
+            </div>
+            <h2 dir="auto">{d.name}</h2>
+            <p>
+              {get().lib!.projects.find((p) => p.id === s.project)?.name} ·{" "}
+              {time(s.updated)}
+            </p>
+            {d.shot && (
+              <img
+                className="preview"
+                src={"data:image/jpeg;base64," + d.shot}
+                alt=""
+              />
             )}
-          </div>
-          <h1>{last ? d.name : t("Save your work. Resume your world.")}</h1>
-          {last ? (
-            <>
-              <Counts s={last} />
-              {(d.task || d.notes) && <p>{d.task || d.notes}</p>}
-              {d.next && (
-                <p>
-                  <b>{t("Next task")}</b> · {d.next}
-                </p>
-              )}
-              <div className="row">
-                <Restore s={last} />
+            {!s.deleted ? (
+              <div className="row wrap">
+                <Restore s={loaded} />
                 <button
                   className="surface"
-                  onClick={() => modal("details", last)}
+                  title={t("Run health check")}
+                  onClick={() =>
+                    run(async () => {
+                      const list = await api<{ ok: boolean; msg: string }[]>(
+                        "preview",
+                        { id: s.id },
+                      );
+                      availability.set(
+                        s.id + s.updated,
+                        list.every((v) => v.ok),
+                      );
+                      report(list);
+                    })
+                  }
                 >
-                  {t("View details")}
-                  <ArrowRight />
+                  <ScanLine />
+                  {t("Health")}
                 </button>
               </div>
-            </>
-          ) : (
-            <>
-              <p>
-                {t(
-                  "Keep your apps, folders and next task together in a checkpoint.",
-                )}
+            ) : (
+              <button onClick={() => run(() => saveAction(s, "Recover"))}>
+                {t("Recover")}
+              </button>
+            )}
+            {health && (
+              <p className={health.every((r) => r.ok) ? "success" : "warning"}>
+                {health.filter((r) => r.ok).length} / {health.length}{" "}
+                {t("Ready")}
               </p>
-              <div>
-                <button className="primary" onClick={() => newSave()}>
-                  <Plus />
-                  {t("New Checkpoint")}
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      </section>
-      <h2>{t("Quick actions")}</h2>
-      <div className="actions">
-        {[Disk, Zap, FolderPlus, Upload].map((Icon, i) => (
-          <button
-            key={i}
-            disabled={i === 1 && busy}
-            onClick={() =>
+            )}
+            {(
               [
-                () => newSave(),
-                () => action("quick"),
-                () => modal("project"),
-                () => modal("import"),
-              ][i]()
-            }
-          >
-            <Icon />
-            {t(["Save workspace", "Quick save", "Create project", "Import"][i])}
-          </button>
-        ))}
+                "task",
+                "next",
+                "notes",
+                "description",
+                "blockers",
+                "tags",
+              ] as const
+            ).map(
+              (k) =>
+                d[k] && (
+                  <div key={k}>
+                    <b>{t(k)}</b>
+                    <p dir="auto" className="pre">
+                      {d[k]}
+                    </p>
+                  </div>
+                ),
+            )}
+            <div className="row wrap">
+              <button
+                className="start"
+                onClick={() => modal("details", loaded)}
+              >
+                {t("View details")}
+              </button>
+              <button onClick={() => modal("versions", loaded)}>
+                <History />
+                {t("Versions")}
+              </button>
+            </div>
+            <h3>
+              {t("Resources")} · {loaded.items.length}
+            </h3>
+            {loaded.items.slice(0, 60).map((i, n) => (
+              <div key={n}>
+                <Line i={i} />
+                {health?.[n] && (
+                  <small className={health[n].ok ? "success" : "warning"}>
+                    {t(health[n].msg)}
+                  </small>
+                )}
+              </div>
+            ))}
+            {loaded.items.length > 60 && (
+              <button onClick={() => modal("details", loaded)}>
+                {t("View details")}
+              </button>
+            )}
+          </>
+        )}
       </div>
-      <div className="row">
-        <h2 className="grow">{t("Recent checkpoints")}</h2>
-        <button className="link" onClick={() => go("All Checkpoints")}>
-          {t("View all")}
-          <ArrowRight />
-        </button>
-      </div>
-      {saves.length ? (
-        <div className="gridcards">
-          {saves.slice(0, 6).map((s) => (
-            <Card key={s.id} s={s} />
-          ))}
-        </div>
-      ) : (
-        <Empty title="Your saved workspaces will appear here" />
-      )}
-      {favorites.length > 0 && (
-        <>
-          <h2>{t("Favorite projects")}</h2>
-          {favorites.map((p) => (
-            <button key={p.id} onClick={() => go("All Checkpoints", p.id)}>
-              <SymbolIcon p={p} />
-              {p.name}
-              <ChevronRight />
-            </button>
-          ))}
-        </>
-      )}
-    </>
+    </section>
   );
 }
 export function Projects() {
@@ -326,82 +397,88 @@ export function Projects() {
           {t("Create project")}
         </button>
       </div>
-      {lib.projects.map((p) => (
-        <section key={p.id} className="panel row wrap">
-          <button
-            className="grow start"
-            onClick={() => go("All Checkpoints", p.id)}
-          >
-            <SymbolIcon p={p} />
-            <div>
-              <h3>{p.name}</h3>
-              <p>{p.description || p.path || p.tags || time(p.updated)}</p>
-            </div>
-          </button>
-          <small>
-            {p.archived ? t("Archived") : p.slots + " " + t("Slots")}
-          </small>
-          <button
-            title={t("Favorites")}
-            onClick={() =>
-              run(() =>
-                mutate("project", { project: { ...p, favorite: !p.favorite } }),
-              )
-            }
-          >
-            <Star className={p.favorite ? "gold" : ""} />
-          </button>
-          <button
-            title={t("Edit")}
-            onClick={() => modal("project", undefined, p)}
-          >
-            <Pencil />
-          </button>
-          <button
-            title={t("Duplicate")}
-            onClick={() => run(() => duplicate(p))}
-          >
-            <Copy />
-          </button>
-          <button
-            title={t(p.archived ? "Recover" : "Archive")}
-            disabled={
-              !p.archived &&
-              lib.projects.filter((x) => !x.archived).length === 1
-            }
-            onClick={() =>
-              run(() =>
-                mutate("project", { project: { ...p, archived: !p.archived } }),
-              )
-            }
-          >
-            {p.archived ? <ArchiveRestore /> : <Archive />}
-          </button>
-          <button
-            title={t("Delete project")}
-            disabled={
-              lib.projects.filter((x) => !x.archived).length === 1 &&
-              !p.archived
-            }
-            onClick={() =>
-              run(async () => {
-                if (
-                  await ask(
-                    t(
-                      "Delete project and its saved checkpoints? Original files are untouched.",
-                    ) +
-                      " " +
-                      p.name,
-                  )
+      {lib.projects
+        .filter((p) => !!p.archived === (get().page === "Archived"))
+        .map((p) => (
+          <section key={p.id} className="panel row wrap">
+            <button
+              className="grow start"
+              onClick={() => go("All Checkpoints", p.id)}
+            >
+              <SymbolIcon p={p} />
+              <div>
+                <h3>{p.name}</h3>
+                <p>{p.description || p.path || p.tags || time(p.updated)}</p>
+              </div>
+            </button>
+            <small>
+              {p.archived ? t("Archived") : p.slots + " " + t("Slots")}
+            </small>
+            <button
+              title={t("Favorites")}
+              onClick={() =>
+                run(() =>
+                  mutate("project", {
+                    project: { ...p, favorite: !p.favorite },
+                  }),
                 )
-                  await mutate("deleteProject", { id: p.id });
-              })
-            }
-          >
-            <Trash2 />
-          </button>
-        </section>
-      ))}
+              }
+            >
+              <Star className={p.favorite ? "gold" : ""} />
+            </button>
+            <button
+              title={t("Edit")}
+              onClick={() => modal("project", undefined, p)}
+            >
+              <Pencil />
+            </button>
+            <button
+              title={t("Duplicate")}
+              onClick={() => run(() => duplicate(p))}
+            >
+              <Copy />
+            </button>
+            <button
+              title={t(p.archived ? "Recover" : "Archive")}
+              disabled={
+                !p.archived &&
+                lib.projects.filter((x) => !x.archived).length === 1
+              }
+              onClick={() =>
+                run(() =>
+                  mutate("project", {
+                    project: { ...p, archived: !p.archived },
+                  }),
+                )
+              }
+            >
+              {p.archived ? <ArchiveRestore /> : <Archive />}
+            </button>
+            <button
+              title={t("Delete project")}
+              disabled={
+                lib.projects.filter((x) => !x.archived).length === 1 &&
+                !p.archived
+              }
+              onClick={() =>
+                run(async () => {
+                  if (
+                    await ask(
+                      t(
+                        "Delete project and its saved checkpoints? Original files are untouched.",
+                      ) +
+                        " " +
+                        p.name,
+                    )
+                  )
+                    await mutate("deleteProject", { id: p.id });
+                })
+              }
+            >
+              <Trash2 />
+            </button>
+          </section>
+        ))}
     </>
   );
 }
@@ -455,7 +532,10 @@ function Timeline() {
 }
 export function LibraryPage() {
   const { lib, page, query, project } = useApp();
-  const [list, layout] = useState(false),
+  const [inspector, toggle] = useState(true),
+    [limit, extend] = useState(40),
+    [checked, mark] = useState<string[]>([]);
+  const [list, layout] = useState(true),
     [sort, order] = useState("Date"),
     [filter, choose] = useState("All types"),
     [tag, tags] = useState("");
@@ -484,7 +564,22 @@ export function LibraryPage() {
       checkingNow(false);
     }
   }
-  if (page === "Home" && !query) return <Home saves={saves} />;
+  const home = page === "Home";
+  const fetchAll = !!(
+    query ||
+    tag ||
+    project ||
+    page === "Favorites" ||
+    page === "Recently Deleted" ||
+    page === "Timeline" ||
+    sort !== "Date" ||
+    filter !== "All types"
+  );
+  useEffect(() => {
+    if (fetchAll && lib!.saves.length < (lib!.total ?? 0)) void run(more);
+  }, [lib, fetchAll]);
+  const selected = useApp((st) => st.selected);
+  if (page === "Archived") return <Projects />;
   if (page === "Projects" && !query) return <Projects />;
   if (page === "Timeline" && !query) return <Timeline />;
   const results = (
@@ -537,134 +632,252 @@ export function LibraryPage() {
     !tag &&
     availabilityMode === "All" &&
     ["All types", "manual"].includes(filter)
-      ? Array.from({ length: p.slots }, (_, i) => i + 1).filter(
-          (n) => !results.some((s) => s.slot === n),
+      ? Array.from({ length: p.slots }, (_, i) => i + 1).filter((n) =>
+          lib!.occupied
+            ? !lib!.occupied.some(([id, slot]) => id === p.id && slot === n)
+            : !results.some((s) => s.slot === n),
         )
       : [];
+  const focus = results.find((v) => v.id === selected) ?? results[0];
+  const batch = results.filter(
+    (v) => checked.includes(v.id) && !v.details.protected,
+  );
   return (
-    <>
-      <div className="row wrap">
-        <h2 className="grow row">
-          {p && <SymbolIcon p={p} />}
-          {query ? t("Search") : p?.name || t(page)}
-        </h2>
-        {p && (
+    <div className="workbench">
+      <section className="scroll stack grow collection">
+        <div className="row wrap">
+          <h2 className="grow row">
+            {p && <SymbolIcon p={p} />}
+            {home
+              ? t("Continue working")
+              : query
+                ? t("Search")
+                : p?.name || t(page)}
+          </h2>
+          {home && (
+            <>
+              <button className="surface" onClick={() => action("quick")}>
+                <Zap />
+                {t("Quick save")}
+              </button>
+              <button title={t("Import")} onClick={() => modal("import")}>
+                <Upload />
+              </button>
+            </>
+          )}
+          {p && !p.archived && (
+            <>
+              <button
+                title={t("Edit")}
+                onClick={() => modal("project", undefined, p)}
+              >
+                <Pencil />
+              </button>
+              <button
+                className="surface"
+                onClick={() =>
+                  run(() =>
+                    mutate("project", {
+                      project: { ...p, slots: p.slots + 1 },
+                    }),
+                  )
+                }
+              >
+                <Plus />
+                {t("Add slot")}
+              </button>
+            </>
+          )}
+          <button
+            className={list ? "" : "active"}
+            title={t("Grid")}
+            onClick={() => layout(false)}
+          >
+            <LayoutGrid />
+          </button>
+          <button
+            className={list ? "active" : ""}
+            title={t("List")}
+            onClick={() => layout(true)}
+          >
+            <List />
+          </button>
+          <button title={t("Details")} onClick={() => toggle(!inspector)}>
+            {inspector ? <PanelRightClose /> : <PanelRight />}
+          </button>
+        </div>
+        {home ? (
           <>
-            <button
-              title={t("Edit")}
-              onClick={() => modal("project", undefined, p)}
-            >
-              <Pencil />
+            <div className="row wrap bookmarks">
+              {lib!.projects
+                .filter((p) => p.favorite && !p.archived)
+                .map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => go("All Checkpoints", p.id)}
+                  >
+                    <SymbolIcon p={p} />
+                    {p.name}
+                  </button>
+                ))}
+            </div>
+            <div className="row">
+              <small className="grow">{t("Recent checkpoints")}</small>
+              <button onClick={() => go("All Checkpoints")}>
+                {t("All Checkpoints")}
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="row filters wrap">
+            {page === "All Checkpoints" && (
+              <select
+                aria-label={t("Project")}
+                value={project}
+                onChange={(e) => set({ project: e.target.value })}
+              >
+                <option value="">{t("All projects")}</option>
+                {lib!.projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {[
+              [
+                filter,
+                choose,
+                [
+                  "All types",
+                  "manual",
+                  "quick",
+                  "auto",
+                  "Protected",
+                  "Favorites",
+                  "Imported",
+                ],
+              ],
+              [sort, order, ["Date", "Name", "Slot"]],
+            ].map(([v, change, opts], idx) => (
+              <select
+                aria-label={t(idx ? "Sort" : "Filter")}
+                key={idx}
+                value={v as string}
+                onChange={(e) => (change as typeof choose)(e.target.value)}
+              >
+                {(opts as string[]).map((o) => (
+                  <option key={o} value={o}>
+                    {t(o)}
+                  </option>
+                ))}
+              </select>
+            ))}
+            {page !== "Recently Deleted" && (
+              <select
+                aria-label={t("Availability")}
+                value={availabilityMode}
+                disabled={checking}
+                onChange={(e) => run(() => verify(e.target.value))}
+              >
+                <option value="All">
+                  {t(checking ? "Working…" : "Availability")}
+                </option>
+                <option value="Ready">{t("Ready")}</option>
+                <option value="Missing">
+                  {t("Missing or unsupported path")}
+                </option>
+              </select>
+            )}
+            <input
+              placeholder={t("Tags")}
+              value={tag}
+              onChange={(e) => tags(e.target.value)}
+            />
+          </div>
+        )}
+        {batch.length > 0 && (
+          <div className="row">
+            <button onClick={() => mark([])}>
+              {t("Cancel")} · {batch.length}
             </button>
+            <button
+              onClick={() =>
+                run(async () => {
+                  if (
+                    !(await ask(
+                      t(page === "Recently Deleted" ? "Recover" : "Trash") +
+                        " · " +
+                        batch.length +
+                        "?",
+                    ))
+                  )
+                    return;
+                  try {
+                    for (const s of batch)
+                      await api(s.deleted ? "recover" : "trash", { id: s.id });
+                  } finally {
+                    mark([]);
+                    await refresh();
+                  }
+                })
+              }
+            >
+              {t(page === "Recently Deleted" ? "Recover" : "Trash")}
+            </button>
+          </div>
+        )}
+        <div className={list ? "rows" : "tiles"}>
+          {results.slice(0, home ? 12 : limit).map((s) => (
+            <Row
+              s={s}
+              selected={inspector ? focus?.id : undefined}
+              key={s.id}
+              checked={checked.includes(s.id)}
+              mark={() =>
+                mark(
+                  checked.includes(s.id)
+                    ? checked.filter((id) => id !== s.id)
+                    : [...checked, s.id],
+                )
+              }
+            />
+          ))}
+        </div>
+        {!home &&
+          (results.length > limit || lib!.saves.length < (lib!.total ?? 0)) && (
             <button
               className="surface"
               onClick={() =>
-                run(() =>
-                  mutate("project", { project: { ...p, slots: p.slots + 1 } }),
-                )
+                run(async () => {
+                  await more();
+                  extend(limit + 40);
+                })
               }
             >
-              <Plus />
-              {t("Add slot")}
+              {t("Load more")}
             </button>
-          </>
+          )}
+        <div className="tiles slots">
+          {slots.map((n) => (
+            <button
+              className="slot"
+              key={n}
+              onClick={() => newSave(project, n)}
+            >
+              <small>
+                {t("Slot")} {String(n).padStart(2, "0")}
+              </small>
+              <Plus />
+              {t("Save workspace here")}
+            </button>
+          ))}
+        </div>
+        {!slots.length && !results.length && (
+          <Empty title="No checkpoints found" action={() => newSave()} />
         )}
-        <button
-          className={list ? "" : "active"}
-          title={t("Grid")}
-          onClick={() => layout(false)}
-        >
-          <LayoutGrid />
-        </button>
-        <button
-          className={list ? "active" : ""}
-          title={t("List")}
-          onClick={() => layout(true)}
-        >
-          <List />
-        </button>
-      </div>
-      <div className="row filters wrap">
-        {page === "All Checkpoints" && (
-          <select
-            aria-label={t("Project")}
-            value={project}
-            onChange={(e) => set({ project: e.target.value })}
-          >
-            <option value="">{t("All projects")}</option>
-            {lib!.projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        )}
-        {[
-          [
-            filter,
-            choose,
-            [
-              "All types",
-              "manual",
-              "quick",
-              "auto",
-              "Protected",
-              "Favorites",
-              "Imported",
-            ],
-          ],
-          [sort, order, ["Date", "Name", "Slot"]],
-        ].map(([v, change, opts], idx) => (
-          <select
-            aria-label={t(idx ? "Sort" : "Filter")}
-            key={idx}
-            value={v as string}
-            onChange={(e) => (change as typeof choose)(e.target.value)}
-          >
-            {(opts as string[]).map((o) => (
-              <option key={o} value={o}>
-                {t(o)}
-              </option>
-            ))}
-          </select>
-        ))}
-        {page !== "Recently Deleted" && (
-          <select
-            aria-label={t("Availability")}
-            value={availabilityMode}
-            disabled={checking}
-            onChange={(e) => run(() => verify(e.target.value))}
-          >
-            <option value="All">
-              {t(checking ? "Working…" : "Availability")}
-            </option>
-            <option value="Ready">{t("Ready")}</option>
-            <option value="Missing">{t("Missing or unsupported path")}</option>
-          </select>
-        )}
-        <input
-          placeholder={t("Tags")}
-          value={tag}
-          onChange={(e) => tags(e.target.value)}
-        />
-      </div>
-      <div className={list ? "listcards" : "gridcards"}>
-        {results.map((s) => (
-          <Card key={s.id} s={s} />
-        ))}
-        {slots.map((n) => (
-          <button className="slot" key={n} onClick={() => newSave(project, n)}>
-            <small>
-              {t("Slot")} {String(n).padStart(2, "0")}
-            </small>
-            <Plus />
-            {t("Save workspace here")}
-          </button>
-        ))}
-      </div>
-      {!slots.length && !results.length && (
-        <Empty title="No checkpoints found" action={() => newSave()} />
-      )}
-    </>
+      </section>
+      {inspector && focus && <Inspector s={focus} />}
+    </div>
   );
 }

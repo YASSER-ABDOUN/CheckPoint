@@ -3,6 +3,7 @@ import { t } from "./locale";
 import { invoke } from "@tauri-apps/api/core";
 import {
   draft,
+  selection,
   type Save,
   type Project,
   type Library,
@@ -20,6 +21,10 @@ export const pages = [
   "Settings",
   "Help",
   "Privacy",
+  "Archived",
+  "Assistant",
+  "Diagnostics",
+  "Storage",
 ] as const;
 export type Page = (typeof pages)[number];
 type Dialog =
@@ -47,6 +52,10 @@ type State = {
   note: string;
   error: string;
   busy: boolean;
+  selected?: string;
+  topic?: string;
+  report?: { id: string; codes: string[] };
+  section?: string;
   ask?: { message: string; resolve: (v: boolean) => void };
 };
 export const useApp = create<State>(() => ({
@@ -62,9 +71,34 @@ export const set = useApp.setState,
 export function api<T = void>(op: string, data: object = {}): Promise<T> {
   return invoke("request", { request: { op, ...data } });
 }
+const summaries = new WeakSet<Save>();
+let revision = 0;
+export async function full(s: Save) {
+  return summaries.has(s) ? api<Save>("full", { id: s.id }) : s;
+}
+export async function more() {
+  const lib = get().lib!;
+  if (lib.saves.length >= (lib.total ?? 0)) return;
+  const next = await api<Save[]>("page", { offset: lib.saves.length });
+  if (get().lib !== lib) return;
+  next.forEach((v) => summaries.add(v));
+  const saves = [
+    ...lib.saves,
+    ...next.filter((n) => !lib.saves.some((v) => v.id === n.id)),
+  ];
+  set({
+    lib: {
+      ...lib,
+      saves,
+      total: saves.length === lib.saves.length ? saves.length : lib.total,
+    },
+  });
+}
 export async function refresh() {
+  const ticket = ++revision;
   const lib = await api<Library>("library");
-  set({ lib });
+  if (lib.total !== undefined) lib.saves.forEach((v) => summaries.add(v));
+  if (ticket === revision) set({ lib });
   return lib;
 }
 export function current() {
@@ -76,10 +110,39 @@ export function current() {
     ps[0]
   );
 }
-export function go(page: Page, project = "") {
+type Location = [Page, string];
+const back: Location[] = [],
+  forward: Location[] = [];
+export function travel(undo: boolean) {
+  const here = get(),
+    target = undo ? back : forward,
+    other = undo ? forward : back;
+  const loc = target.pop();
+  if (!loc) return;
+  other.push([here.page, here.project]);
+  go(...loc, true);
+}
+let session = 0;
+export function go(page: Page, project = "", skip = false) {
+  session++;
+  const here = get();
+  if (!skip && (here.page !== page || here.project !== project)) {
+    back.push([here.page, here.project]);
+    forward.length = 0;
+  }
+  set({ selected: undefined, section: undefined });
   set({ page, project, query: "", dialog: undefined, error: "" });
 }
 export function modal(dialog?: Dialog, save?: Save, editProject?: Project) {
+  const ticket = ++session;
+  if (save && summaries.has(save)) {
+    void run(async () => {
+      const loaded = await full(save);
+      if (ticket === session)
+        set({ dialog, save: loaded, editProject, error: "" });
+    });
+    return;
+  }
   set({ dialog, save, editProject, error: "" });
 }
 export function ask(message: string) {
@@ -125,11 +188,20 @@ export function visible(lib: Library) {
       !s.deleted && !lib.projects.find((p) => p.id === s.project)?.archived,
   );
 }
-export async function rolling(kind: "quick" | "auto", project = current().id) {
-  if (get().busy) {
-    if (kind === "quick") toast("Working…");
+let tail: Promise<void> = Promise.resolve();
+export function rolling(kind: "quick" | "auto", project = current().id) {
+  const next = tail.then(() => capture(kind, project));
+  tail = next.catch(() => {});
+  return next;
+}
+async function capture(kind: "quick" | "auto", project: string) {
+  const p = get().lib!.projects.find((x) => x.id === project);
+  if (
+    !p ||
+    p.archived ||
+    (kind === "auto" && (!p.auto || get().lib!.prefs.paused))
+  )
     return;
-  }
   const { prefs } = get().lib!;
   if (!prefs.approved) {
     go("Settings");
@@ -138,17 +210,25 @@ export async function rolling(kind: "quick" | "auto", project = current().id) {
   }
   set({ busy: true });
   try {
-    const { items, git } = await api<{ items: Item[]; git: string }>("scan", {
-      project,
-    });
+    const data = await api<{ items: Item[]; git: string; owned: number[] }>(
+      "scan",
+      {
+        project,
+      },
+    );
+    const { git } = data;
+    const mode = p.scope || (kind === "quick" ? "workspace" : "project");
+    const items = selection(data.items, data.owned ?? [], mode).map(
+      (n) => data.items[n],
+    );
     if (!items.length) {
-      if (kind === "quick") toast("No supported items");
+      toast("No matching resources");
       return;
     }
     const save = draft(project);
     save.kind = kind;
     save.items = items;
-    save.details.git = git;
+    save.details.git = items.some((i) => i.kind === "code") ? git : "";
     save.details.name =
       (kind === "quick" ? "Quick save" : "Auto save") +
       " · " +
@@ -163,10 +243,16 @@ export async function rolling(kind: "quick" | "auto", project = current().id) {
   }
 }
 export function action(a: string) {
-  if (get().ask || get().dialog) return;
+  if (get().ask || get().dialog) {
+    if (a === "quick" && get().lib?.prefs.approved)
+      void run(() => rolling("quick"));
+    return;
+  }
   const lib = get().lib;
   if (!lib) return;
-  const last = visible(lib)[0];
+  const last = visible(lib).find(
+    (s) => !get().project || s.project === get().project,
+  );
   switch (a) {
     case "new":
       newSave();
@@ -207,6 +293,7 @@ export const operations = [
   "project",
 ];
 export async function saveAction(s: Save, op: string) {
+  s = await full(s);
   if (
     ["Trash", "Unlock", "Overwrite"].includes(op) &&
     !(await ask(t(op) + " · " + s.details.name + "?"))
