@@ -6,16 +6,15 @@ use crate::{
     security,
 };
 use serde_json::{json, Value};
-use std::{
-    ffi::c_void,
-    ptr::{null, null_mut},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Mutex,
-    },
+#[cfg(windows)]
+use std::ptr::null;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Mutex,
 };
 use tauri::{AppHandle, Emitter};
-use windows_sys::Win32::{Networking::WinHttp::*, Security::Credentials::*};
+#[cfg(windows)]
+use windows_sys::Win32::Security::Credentials::*;
 
 struct Request {
     token: String,
@@ -24,15 +23,17 @@ struct Request {
     model: String,
     body: String,
 }
-static REVIEW: Mutex<Option<Request>> = Mutex::new(None);
+static REVIEW: Mutex<Vec<Request>> = Mutex::new(Vec::new());
 static CANCEL: AtomicU64 = AtomicU64::new(0);
 const CONNECTION: &str = "CP-401";
+#[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 fn key_file() -> Res<std::path::PathBuf> {
     Ok(home()?.join("assistant.dpapi"))
 }
+#[cfg(windows)]
 pub fn credential(remove: bool) -> Res<()> {
     let path = key_file()?;
     if remove {
@@ -72,6 +73,22 @@ pub fn credential(remove: bool) -> Res<()> {
     )?;
     std::fs::write(path, security::seal(&key)?).map_err(|_| "CP-402".into())
 }
+#[cfg(not(windows))]
+pub fn credential(remove: bool) -> Res<()> {
+    let path = key_file()?;
+    if remove {
+        if path.exists() {
+            std::fs::remove_file(path).map_err(|_| "CP-402")?
+        }
+        return Ok(());
+    }
+    let key = crate::platform::credential()?;
+    check(
+        key.len() >= 12 && key.bytes().all(|b| b.is_ascii_graphic()),
+        "CP-402",
+    )?;
+    std::fs::write(path, security::seal(&key)?).map_err(|_| "CP-402".into())
+}
 fn plan(p: &Prefs, text: String) -> Res<Request> {
     check(
         !p.privacy
@@ -100,13 +117,23 @@ fn plan(p: &Prefs, text: String) -> Res<Request> {
 pub fn prepare(text: String) -> Res<Value> {
     let request = plan(&db()?.prefs()?, text)?;
     let preview = json!({"token":request.token,"body":request.body,"provider":request.provider});
-    *REVIEW.lock().map_err(|_| "CP-405")? = Some(request);
+    let mut list = REVIEW.lock().map_err(|_| "CP-405")?;
+    list.retain(|v| now() - v.created < 120000);
+    if list.len() >= 4 {
+        list.remove(0);
+    }
+    list.push(request);
     Ok(preview)
 }
 pub fn cancel() {
     CANCEL.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut active) = ACTIVE.lock() {
+        if let Some(job) = active.take() {
+            job.abort()
+        }
+    }
     if let Ok(mut lock) = REVIEW.lock() {
-        *lock = None
+        lock.clear()
     }
 }
 fn authorize(r: &Request, p: &Prefs, token: &str) -> Res<()> {
@@ -119,20 +146,6 @@ fn authorize(r: &Request, p: &Prefs, token: &str) -> Res<()> {
         "CP-405",
     )
 }
-struct Handle(*mut c_void);
-impl Handle {
-    fn new(raw: *mut c_void) -> Res<Self> {
-        check(!raw.is_null(), CONNECTION)?;
-        Ok(Self(raw))
-    }
-}
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe {
-            WinHttpCloseHandle(self.0);
-        }
-    }
-}
 fn status(code: u32) -> Res<()> {
     match code {
         200 => Ok(()),
@@ -144,138 +157,148 @@ fn status(code: u32) -> Res<()> {
 }
 pub fn send(app: &AppHandle, token: String) -> Res<String> {
     let epoch = CANCEL.load(Ordering::SeqCst);
-    let r = REVIEW
-        .lock()
-        .map_err(|_| "CP-405")?
-        .take()
-        .ok_or("CP-405")?;
-    authorize(&r, &db()?.prefs()?, &token)?;
-    let cloud = r.provider == "openai";
-    let (server, port, path) = if cloud {
-        ("api.openai.com", 443, "/v1/chat/completions")
-    } else {
-        ("127.0.0.1", 11434, "/api/chat")
+    let r = {
+        let mut list = REVIEW.lock().map_err(|_| "CP-405")?;
+        let n = list.iter().position(|v| v.token == token).ok_or("CP-405")?;
+        list.remove(n)
     };
-    let mut headers = String::from("Content-Type: application/json\r\n");
+    authorize(&r, &db()?.prefs()?, &token)?;
+    let prefs = db()?.prefs()?;
+    tauri::async_runtime::block_on(async {
+        let job = {
+            let mut lock = ACTIVE.lock().map_err(|_| "Cancelled")?;
+            check(CANCEL.load(Ordering::SeqCst) == epoch, "Cancelled")?;
+            let handle = app.clone();
+            let job = tokio::spawn(async move { stream(handle, r, epoch, prefs.ai_wait).await });
+            if let Some(old) = lock.replace(job.abort_handle()) {
+                old.abort()
+            }
+            job
+        };
+        job.await.map_err(|_| "Cancelled")?
+    })
+}
+static ACTIVE: Mutex<Option<tokio::task::AbortHandle>> = Mutex::new(None);
+use std::time::Duration;
+fn client(total: u64) -> Res<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(total))
+        .build()
+        .map_err(|_| CONNECTION.into())
+}
+pub fn models() -> Res<Vec<String>> {
+    let p = db()?.prefs()?;
+    check(!p.privacy && p.ai == "ollama", "CP-405")?;
+    tauri::async_runtime::block_on(async {
+        let mut reply = client(10)?
+            .get("http://127.0.0.1:11434/api/tags")
+            .send()
+            .await
+            .map_err(|_| CONNECTION)?;
+        status(reply.status().as_u16().into())?;
+        let mut buf = vec![];
+        while let Some(part) = reply.chunk().await.map_err(|_| CONNECTION)? {
+            check(buf.len() + part.len() < 1_000_000, "CP-406")?;
+            buf.extend_from_slice(&part)
+        }
+        let obj: Value = serde_json::from_slice(&buf).map_err(|_| "CP-406")?;
+        Ok(obj["models"]
+            .as_array()
+            .ok_or("CP-404")?
+            .iter()
+            .filter_map(|v| v["name"].as_str().map(str::to_owned))
+            .take(200)
+            .collect())
+    })
+}
+async fn stream(app: AppHandle, r: Request, epoch: u64, wait: u64) -> Res<String> {
+    let cloud = r.provider == "openai";
+    let token = r.token;
+    let first = wait.clamp(30, 300).min(if cloud { 90 } else { 300 });
+    let total = first * 3;
+    let url = if cloud {
+        "https://api.openai.com/v1/chat/completions"
+    } else {
+        "http://127.0.0.1:11434/api/chat"
+    };
+    let mut req = client(total)?
+        .post(url)
+        .header("Content-Type", "application/json")
+        .body(r.body);
     if cloud {
         let key: String = security::read(&std::fs::read(key_file()?).map_err(|_| "CP-402")?)?;
         check(key.bytes().all(|b| b.is_ascii_graphic()), "CP-402")?;
-        headers.push_str(&format!("Authorization: Bearer {key}\r\n"));
+        req = req.bearer_auth(key);
     }
-    let start = std::time::Instant::now();
-    unsafe {
-        let session = Handle::new(WinHttpOpen(
-            wide("Checkpoint").as_ptr(),
-            WINHTTP_ACCESS_TYPE_NO_PROXY,
-            null(),
-            null(),
-            0,
-        ))?;
-        check(
-            WinHttpSetTimeouts(session.0, 5000, 5000, 10000, 30000) != 0,
-            CONNECTION,
-        )?;
-        let conn = Handle::new(WinHttpConnect(session.0, wide(server).as_ptr(), port, 0))?;
-        let req = Handle::new(WinHttpOpenRequest(
-            conn.0,
-            wide("POST").as_ptr(),
-            wide(path).as_ptr(),
-            null(),
-            null(),
-            null(),
-            if cloud { WINHTTP_FLAG_SECURE } else { 0 },
-        ))?;
-        let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        check(
-            WinHttpSetOption(
-                req.0,
-                WINHTTP_OPTION_REDIRECT_POLICY,
-                (&policy as *const u32).cast(),
-                4,
-            ) != 0,
-            CONNECTION,
-        )?;
-        let size = r.body.len() as u32;
+    let start = tokio::time::Instant::now();
+    let deadline = start + Duration::from_secs(first);
+    let mut reply = tokio::time::timeout_at(deadline, req.send())
+        .await
+        .map_err(|_| "First response timeout")?
+        .map_err(|_| CONNECTION)?;
+    status(reply.status().as_u16().into())?;
+    let mut total = 0;
+    let mut result = String::new();
+    let mut pending = Vec::new();
+    loop {
+        let limit = if result.is_empty() {
+            deadline
+        } else {
+            tokio::time::Instant::now() + Duration::from_secs(if cloud { 30 } else { 90 })
+        };
+        let block = tokio::time::timeout_at(limit, reply.chunk())
+            .await
+            .map_err(|_| {
+                if result.is_empty() {
+                    "First response timeout"
+                } else {
+                    "Stream timeout"
+                }
+            })?
+            .map_err(|_| "CP-406")?
+            .unwrap_or_default();
         check(CANCEL.load(Ordering::SeqCst) == epoch, "Cancelled")?;
-        check(
-            WinHttpSendRequest(
-                req.0,
-                wide(&headers).as_ptr(),
-                u32::MAX,
-                r.body.as_ptr().cast(),
-                size,
-                size,
-                0,
-            ) != 0
-                && WinHttpReceiveResponse(req.0, null_mut()) != 0,
-            CONNECTION,
-        )?;
-        let mut code = 0u32;
-        let mut length = 4;
-        check(
-            WinHttpQueryHeaders(
-                req.0,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                null(),
-                (&mut code as *mut u32).cast(),
-                &mut length,
-                null_mut(),
-            ) != 0,
-            CONNECTION,
-        )?;
-        status(code)?;
-        let mut total = 0;
-        let mut result = String::new();
-        let mut pending = Vec::new();
-        loop {
-            let mut block = [0u8; 4096];
-            let mut n = 0;
-            check(
-                WinHttpReadData(req.0, block.as_mut_ptr().cast(), 4096, &mut n) != 0,
-                CONNECTION,
-            )?;
-            check(CANCEL.load(Ordering::SeqCst) == epoch, "Cancelled")?;
-            total += n;
-            check(
-                total < 1_000_000 && start.elapsed().as_secs() < 120,
-                "CP-406",
-            )?;
-            pending.extend_from_slice(&block[..n as usize]);
-            if n == 0 {
-                pending.push(b'\n')
-            }
-            while let Some(pos) = pending.iter().position(|b| *b == b'\n') {
-                let bytes: Vec<_> = pending.drain(..=pos).collect();
-                let line = std::str::from_utf8(&bytes).map_err(|_| "CP-406")?.trim();
-                let line = if cloud {
-                    line.strip_prefix("data:").unwrap_or("").trim()
-                } else {
-                    line
-                };
-                if line.is_empty() {
-                    continue;
-                }
-                let obj = if line == "[DONE]" {
-                    json!({"done":true})
-                } else {
-                    serde_json::from_str::<Value>(line).map_err(|_| "CP-406")?
-                };
-                let part = if cloud {
-                    &obj["choices"][0]["delta"]["content"]
-                } else {
-                    &obj["message"]["content"]
-                };
-                if let Some(delta) = part.as_str() {
-                    result.push_str(delta);
-                    let _ = app.emit("answer", json!({"token":token,"delta":delta}));
-                }
-                if obj["done"] == true {
-                    check(!result.trim().is_empty(), "CP-406")?;
-                    return Ok(result);
-                }
-            }
-            check(n != 0, "CP-406")?;
+        let n = block.len();
+        total += n;
+        check(total < 1_000_000, "CP-406")?;
+        pending.extend_from_slice(&block);
+        if n == 0 {
+            pending.push(b'\n')
         }
+        while let Some(pos) = pending.iter().position(|b| *b == b'\n') {
+            let bytes: Vec<_> = pending.drain(..=pos).collect();
+            let line = std::str::from_utf8(&bytes).map_err(|_| "CP-406")?.trim();
+            let line = if cloud {
+                line.strip_prefix("data:").unwrap_or("").trim()
+            } else {
+                line
+            };
+            if line.is_empty() {
+                continue;
+            }
+            let obj = if line == "[DONE]" {
+                json!({"done":true})
+            } else {
+                serde_json::from_str::<Value>(line).map_err(|_| "CP-406")?
+            };
+            let part = if cloud {
+                &obj["choices"][0]["delta"]["content"]
+            } else {
+                &obj["message"]["content"]
+            };
+            if let Some(delta) = part.as_str() {
+                result.push_str(delta);
+                let _ = app.emit("answer", json!({"token":token,"delta":delta}));
+            }
+            if obj["done"] == true {
+                check(!result.trim().is_empty(), "CP-406")?;
+                return Ok(result);
+            }
+        }
+        check(n != 0, "CP-406")?;
     }
 }
 #[cfg(test)]

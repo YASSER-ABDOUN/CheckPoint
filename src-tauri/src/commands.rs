@@ -1,7 +1,7 @@
 use crate::{bridge::*, db::*, model::*, platform, security};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::Read;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
@@ -14,7 +14,14 @@ pub enum Request {
     SendQuestion {
         token: String,
     },
+    Models,
     StopAnswer,
+    Query {
+        criteria: crate::catalog::Query,
+    },
+    Selected {
+        ids: Vec<String>,
+    },
     Library,
     Full {
         id: String,
@@ -100,6 +107,7 @@ pub enum Request {
     },
     Restored {
         id: String,
+        updated: i64,
     },
     Preview {
         id: String,
@@ -109,6 +117,7 @@ pub enum Request {
         index: usize,
         updated: i64,
         run: String,
+        attempt: u32,
         token: String,
     },
     Export {
@@ -126,14 +135,27 @@ pub enum Request {
         browser: String,
         extension: String,
     },
+    Poll {
+        transfer: String,
+    },
+    CancelTransfer {
+        transfer: String,
+    },
     Send {
+        policy: String,
         id: String,
         indices: Vec<usize>,
         updated: i64,
         tokens: Vec<String>,
         kind: String,
     },
-    Clear,
+    Clear {
+        parts: Vec<String>,
+    },
+    Removal,
+    Schedule {
+        project: String,
+    },
     Backup,
     Forget,
 }
@@ -170,10 +192,21 @@ fn scan(db: &Db, project: &str) -> Res<Value> {
         .filter(|(_, i)| p.owns(i))
         .map(|(idx, _)| idx)
         .collect::<Vec<_>>();
-    Ok(json!({"items":items,"git":git,"owned":owned}))
+    let custom = items
+        .iter()
+        .enumerate()
+        .filter_map(|(n, i)| p.includes(i, "custom").then_some(n))
+        .collect::<Vec<_>>();
+    Ok(json!({"custom":custom,"items":items,"git":git,"owned":owned}))
 }
 pub fn rolling(db: &Db, p: &Project) -> Res<()> {
     let (mut items, mut git) = capture(db, &p.id, true)?;
+    if items
+        .iter()
+        .any(|i| i.kind == "code" && !p.includes(i, &p.scope))
+    {
+        git.clear()
+    }
     items.retain(|i| p.includes(i, &p.scope));
     if !items.iter().any(|i| i.kind == "code") {
         git.clear()
@@ -205,9 +238,22 @@ pub fn rolling(db: &Db, p: &Project) -> Res<()> {
     sql(tx.commit())?;
     db.put("last-auto", &db.save(&key)?.updated)
 }
-fn check_capture(db: &Db, s: &Save) -> Res<()> {
+static SHOT: std::sync::Mutex<Option<(String, Item, String)>> = std::sync::Mutex::new(None);
+pub(crate) fn check_capture(db: &Db, s: &Save) -> Res<()> {
     let prefs = db.prefs()?;
     let p = db.find(&s.project)?;
+    check(!s.items.is_empty(), "Select at least one resource")?;
+    if !s.details.shot.is_empty() {
+        check(
+            SHOT.lock()
+                .map_err(|_| "Preview unavailable")?
+                .as_ref()
+                .is_some_and(|(project, i, shot)| {
+                    project == &p.id && s.items.contains(i) && shot == &s.details.shot
+                }),
+            "Preview expired",
+        )?;
+    }
     check(
         !p.archived && (s.details.shot.is_empty() || prefs.shots && !prefs.privacy),
         "Permission required",
@@ -225,6 +271,9 @@ fn check_capture(db: &Db, s: &Save) -> Res<()> {
     Ok(())
 }
 pub fn export_file(data: &[u8], extension: &str) -> Res<()> {
+    export_stream(data, extension)
+}
+pub fn export_stream(mut data: impl Read, extension: &str) -> Res<()> {
     let file = rfd::FileDialog::new()
         .set_file_name(format!("Checkpoint-{}.{}", now(), extension))
         .add_filter("Checkpoint", &[extension])
@@ -237,11 +286,17 @@ pub fn export_file(data: &[u8], extension: &str) -> Res<()> {
     let mut f = std::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(file)
+        .open(&file)
         .map_err(|_| "Choose a new file name")?;
-    f.write_all(data)
+    if std::io::copy(&mut data, &mut f)
         .and_then(|_| f.sync_all())
-        .map_err(|_| "Write failed. Check disk space.".into())
+        .is_err()
+    {
+        drop(f);
+        let _ = std::fs::remove_file(file);
+        return Err("Write failed. Check disk space.".into());
+    }
+    Ok(())
 }
 pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
     use Request::*;
@@ -250,7 +305,10 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
         Credential { remove } => crate::assistant::credential(remove)?,
         Prepare { text } => return crate::assistant::prepare(text),
         SendQuestion { token } => return Ok(json!(crate::assistant::send(&app, token)?)),
+        Models => return Ok(json!(crate::assistant::models()?)),
         StopAnswer => crate::assistant::cancel(),
+        Query { criteria } => return Ok(json!(db.query(criteria)?)),
+        Selected { ids } => return Ok(json!(db.selected(ids)?)),
         Library => return Ok(json!(db.library()?)),
         Project { project } => return Ok(json!(db.project(project)?)),
         DuplicateProject { id } => return Ok(json!(db.duplicate_project(&id)?)),
@@ -271,7 +329,13 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
         }
         Preferences { prefs } => {
             check(
-                (1..=500).contains(&prefs.retention)
+                (30..=300).contains(&prefs.ai_wait)
+                    && (600..=8000).contains(&prefs.verify_ms)
+                    && (90..=125).contains(&prefs.zoom)
+                    && prefs.blur <= 36
+                    && (68..=100).contains(&prefs.opacity)
+                    && valid(&prefs.assistant_key, 60)
+                    && (1..=500).contains(&prefs.retention)
                     && (1..=4096).contains(&prefs.budget)
                     && prefs.mode < 6
                     && (3..=90).contains(&prefs.timeout)
@@ -287,6 +351,16 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
                 "Invalid settings",
             )?;
             let old = db.prefs()?;
+            if prefs.privacy {
+                crate::catalog::clear_cache()
+            }
+            if prefs.privacy
+                || !prefs.shots
+                || prefs.exclude != old.exclude
+                || prefs.skip != old.skip
+            {
+                *SHOT.lock().map_err(|_| "Preview unavailable")? = None;
+            }
             if old.global != prefs.global || old.shortcuts != prefs.shortcuts {
                 if let Err(e) = crate::hotkeys(&app, &prefs) {
                     let _ = crate::hotkeys(&app, &old);
@@ -310,11 +384,9 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
         Scan { project } => return scan(&db, &project),
         Pick { kind } => return Ok(json!(platform::pick(&kind)?)),
         Thumbnail { project, item } => {
-            return Ok(json!(platform::screenshot(
-                &db,
-                &item,
-                &db.find(&project)?
-            )?))
+            let shot = platform::screenshot(&db, &item, &db.find(&project)?)?;
+            *SHOT.lock().map_err(|_| "Preview unavailable")? = Some((project, item, shot.clone()));
+            return Ok(json!(shot));
         }
         Create { mut save } => {
             check_capture(&db, &save)?;
@@ -332,6 +404,10 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             updated,
         } => {
             let mut s = db.save(&id)?;
+            check(
+                details.shot.is_empty() || details.shot == s.details.shot,
+                "Preview expired",
+            )?;
             s.details = details;
             s.updated = updated;
             db.write(s, "Edit")?;
@@ -342,7 +418,7 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
         Trash { id } => db.status(&id, "Trash")?,
         Recover { id } => db.status(&id, "Recover")?,
         Versions { id } => return Ok(json!(db.versions(&id)?)),
-        Restored { id } => db.status(&id, "Restored")?,
+        Restored { id, updated } => db.status_checked(&id, "Restored", Some(updated))?,
         Full { id } => return Ok(json!(db.save(&id)?)),
         Page { offset } => return Ok(json!(db.page(offset)?)),
         CompareGit { id } => {
@@ -394,6 +470,7 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             index,
             updated,
             run,
+            attempt,
             token,
         } => {
             let s = db.save(&id)?;
@@ -404,10 +481,15 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
                     && !matches!(i.kind.as_str(), "tab" | "code"),
                 "This item is excluded",
             )?;
-            if i.kind == "app" {
-                return Ok(json!(platform::activation::open(&db, &i, &run, 0)?));
-            }
-            return Ok(json!(platform::restore(&db, &i, 0)?));
+            let start = std::time::Instant::now();
+            let result = if i.kind == "app" {
+                platform::activation::open_resource(&db, &i, &run, 0)
+            } else {
+                platform::restore_resource(&db, &i, 0)
+            };
+            return Ok(json!(result
+                .unwrap_or_else(crate::restore::Outcome::failure)
+                .identify(&s, index, attempt, start.elapsed().as_millis() as u64)));
         }
         Export { id, password } => {
             let mut s = db.save(&id)?;
@@ -419,11 +501,12 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
                     i.path.clear()
                 }
             }
-            let bytes = security::portable(
-                serde_json::to_vec(&s).map_err(|_| "Cannot export")?,
-                &password,
-                true,
+            let data = serde_json::to_vec(&s).map_err(|_| "Cannot export")?;
+            check(
+                security::fits(data.len(), security::SINGLE),
+                "File too large",
             )?;
+            let bytes = security::portable(data, &password, true)?;
             export_file(&bytes, "checkpoint")?;
         }
         Import { password } => {
@@ -433,7 +516,7 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
                 .ok_or("Cancelled")?;
             let mut data = vec![];
             std::fs::File::open(path)
-                .and_then(|f| f.take(16777217).read_to_end(&mut data))
+                .and_then(|f| f.take(security::SINGLE as u64 + 1).read_to_end(&mut data))
                 .map_err(|_| "Cannot read file")?;
             let save = security::import(data, &password)?;
             *crate::PENDING.lock().map_err(|_| "Import unavailable")? = Some(save.clone());
@@ -451,7 +534,10 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             return Ok(json!(db.write(s, "Imported")?));
         }
         Register { browser, extension } => register(&db, &browser, &extension)?,
+        Poll { transfer } => return poll(&db, &transfer, false),
+        CancelTransfer { transfer } => return poll(&db, &transfer, true),
         Send {
+            policy,
             id,
             indices,
             kind,
@@ -477,7 +563,11 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
                 }
                 items.push(i)
             }
-            queue(&db, items)?;
+            check(
+                matches!(policy.as_str(), "allow" | "window" | "profile" | "global"),
+                "Invalid selection",
+            )?;
+            return Ok(json!(queue(&db, items, s.project, policy)?));
         }
         Connections => return Ok(json!(connections(&db)?)),
         Unregister { browser } => remove(&db, &browser)?,
@@ -497,15 +587,108 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             }
             return Ok(report);
         }
-        Clear => {
+        Schedule { project } => return crate::scheduler::state(&db, &db.find(&project)?),
+        Removal => {
+            return Ok(
+                json!({"backups":crate::backup::owned(&db,0,false)?,"projects":db.projects()?.len(),"saves":db.ids()?.len()}),
+            )
+        }
+        Clear { parts } => {
+            crate::catalog::clear_cache();
+            let has = |v: &str| parts.iter().any(|x| x == "all" || x == v);
             crate::assistant::cancel();
-            crate::assistant::credential(true)?;
-            startup(false)?;
-            crate::hotkeys(&app, &Prefs::default())?;
-            sql(db.0.execute_batch(
-                "BEGIN IMMEDIATE;DELETE FROM projects;DELETE FROM vault;COMMIT;VACUUM;",
-            ))?;
+            *SHOT.lock().map_err(|_| "Preview unavailable")? = None;
+            *crate::PENDING.lock().map_err(|_| "Import unavailable")? = None;
+            if has("credentials") {
+                crate::assistant::credential(true)?;
+            }
+            if has("registrations") {
+                for b in ["chrome", "edge", "brave"] {
+                    if db.get::<String>(b)?.is_some_and(|s| !s.is_empty()) {
+                        remove(&db, b)?;
+                    }
+                }
+                forget(&db, "")?;
+            }
+            if has("settings") {
+                if db.prefs()?.startup {
+                    startup(false)?;
+                }
+                crate::hotkeys(&app, &Prefs::default())?;
+            }
+            if has("backups") {
+                crate::backup::owned(&db, 0, true)?;
+            }
+            if has("projects") || has("checkpoints") {
+                forget(&db, "")?;
+                crate::backup::discard();
+            }
+            let tx = sql(db.0.unchecked_transaction())?;
+            if has("projects") || has("checkpoints") {
+                sql(tx.execute_batch("DELETE FROM saves; DELETE FROM vault WHERE id LIKE 'schedule-%' OR id='last-auto' OR id LIKE 'auto-%';"))?;
+            }
+            if has("projects") {
+                sql(tx.execute_batch("DELETE FROM projects;"))?;
+            }
+            if has("settings") {
+                sql(tx.execute_batch("DELETE FROM vault WHERE id='prefs';"))?;
+            }
+            if has("history") {
+                sql(tx.execute_batch("DELETE FROM vault WHERE id LIKE 'chat%';"))?;
+            }
+            if has("all") {
+                sql(tx.execute_batch("DELETE FROM vault WHERE id NOT LIKE 'owned-%';"))?;
+            }
+            sql(tx.commit())?;
+            sql(db.0.execute_batch("VACUUM;"))?;
         }
     }
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod validation {
+    use super::*;
+    #[test]
+    fn screenshot_must_belong_to_selection() -> Res<()> {
+        let db = Db::open(std::path::Path::new(":memory:"))?;
+        db.put(
+            "prefs",
+            &Prefs {
+                shots: true,
+                ..Default::default()
+            },
+        )?;
+        let item = Item {
+            kind: "app".into(),
+            name: "demo".into(),
+            ..Default::default()
+        };
+        let mut save = Save {
+            kind: "manual".into(),
+            project: db.projects()?[0].id.clone(),
+            details: Details {
+                shot: "fixture".into(),
+                ..Default::default()
+            },
+            items: vec![item.clone()],
+            ..Default::default()
+        };
+        *SHOT.lock().unwrap() = Some((save.project.clone(), item.clone(), "fixture".into()));
+        check_capture(&db, &save)?;
+        save.items[0].name = "other".into();
+        assert!(check_capture(&db, &save).is_err());
+        save.items = vec![item];
+        db.put(
+            "prefs",
+            &Prefs {
+                privacy: true,
+                shots: true,
+                ..Default::default()
+            },
+        )?;
+        assert!(check_capture(&db, &save).is_err());
+        *SHOT.lock().unwrap() = None;
+        Ok(())
+    }
 }

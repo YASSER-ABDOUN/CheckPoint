@@ -1,4 +1,8 @@
-use crate::{db::Db, model::*};
+use crate::{
+    db::Db,
+    model::*,
+    restore::{Outcome, Status},
+};
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
@@ -57,6 +61,18 @@ fn safe_doc(p: &Path) -> bool {
                     | "odt"
                     | "csv"
                     | "md"
+                    | "rvt"
+                    | "dwg"
+                    | "blend"
+                    | "psd"
+                    | "epub"
+                    | "ipynb"
+                    | "sln"
+                    | "ods"
+                    | "odp"
+                    | "rtf"
+                    | "webp"
+                    | "tiff"
             )
         })
 }
@@ -219,10 +235,11 @@ fn windows() -> Vec<Window> {
             }
             let rect = pos.rcNormalPosition;
             let m = monitor(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST));
+            // WINDOWPLACEMENT is relative to the workspace. Store offsets relative to the work area.
             let r = m.monitorInfo.rcWork;
             let layout = Layout {
-                x: rect.left - r.left,
-                y: rect.top - r.top,
+                x: rect.left - m.monitorInfo.rcMonitor.left,
+                y: rect.top - m.monitorInfo.rcMonitor.top,
                 w: rect.right - rect.left,
                 h: rect.bottom - rect.top,
                 state: pos.showCmd as i32,
@@ -259,9 +276,16 @@ fn monitor(h: HMONITOR) -> MONITORINFOEXW {
 }
 #[cfg(test)]
 fn position(h: HWND, l: &Layout) {
-    position_on(h, l, "adapt");
+    position_on(
+        h,
+        l,
+        "adapt",
+        800,
+        activation::CANCEL.load(std::sync::atomic::Ordering::SeqCst),
+    );
 }
-fn position_on(h: HWND, l: &Layout, mode: &str) -> bool {
+fn position_on(h: HWND, l: &Layout, mode: &str, verify_ms: u32, epoch: u64) -> Outcome {
+    use Status::*;
     unsafe extern "system" fn find(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
         unsafe {
             let pair = &mut *(data as *mut (&str, RECT));
@@ -297,13 +321,13 @@ fn position_on(h: HWND, l: &Layout, mode: &str) -> bool {
         let r = target.1;
         let (w, hgt) = (r.right - r.left, r.bottom - r.top);
         if w < 100 || hgt < 100 {
-            return false;
+            return Outcome::new(PartiallyRestored, "Positioning unavailable");
         }
         let mut sx = w as f64 / l.mw.max(1) as f64;
         let mut sy = hgt as f64 / l.mh.max(1) as f64;
         if mode == "original" {
-            sx = 1.0;
-            sy = 1.0
+            sx = f64::from(GetDpiForWindow(h).max(96)) / f64::from(l.dpi.max(96));
+            sy = sx
         }
         let width = ((l.w as f64 * sx) as i32).clamp(100, w);
         let height = ((l.h as f64 * sy) as i32).clamp(100, hgt);
@@ -319,23 +343,84 @@ fn position_on(h: HWND, l: &Layout, mode: &str) -> bool {
             height,
             SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS,
         );
-        if l.state == 3 || l.state == 2 {
+        if moved == 0 {
+            let err = std::io::Error::last_os_error();
+            let mut out = Outcome::new(
+                PartiallyRestored,
+                if err.raw_os_error() == Some(5) {
+                    "Permission denied"
+                } else {
+                    "Positioning failed"
+                },
+            );
+            out.native_error = Some(err.to_string());
+            return out;
+        }
+        if matches!(l.state, 2 | 3) {
             ShowWindowAsync(h, l.state);
         }
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        let mut rect = RECT::default();
-        moved != 0
-            && GetWindowRect(h, &mut rect) != 0
-            && match l.state {
-                3 => IsZoomed(h) != 0,
-                2 => IsIconic(h) != 0,
-                _ => {
-                    rect.left.abs_diff(x) < 8
-                        && rect.top.abs_diff(y) < 8
-                        && (rect.right - rect.left).abs_diff(width) < 8
-                        && (rect.bottom - rect.top).abs_diff(height) < 8
-                }
+        let started = std::time::Instant::now();
+        let mut last = None;
+        let mut stable = 0;
+        let mut delay = 35u64;
+        loop {
+            if activation::CANCEL.load(std::sync::atomic::Ordering::SeqCst) != epoch {
+                return Outcome::new(Cancelled, "Cancelled");
             }
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            delay = (delay + 30).min(220);
+            if IsWindow(h) == 0 {
+                return Outcome::new(PartiallyRestored, "Window disappeared");
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(h, &mut rect) == 0 {
+                let err = std::io::Error::last_os_error();
+                let mut o = Outcome::new(PartiallyRestored, "Positioning unavailable");
+                o.native_error = Some(err.to_string());
+                return o;
+            }
+            let actual = (
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                IsZoomed(h) != 0,
+                IsIconic(h) != 0,
+            );
+            if last == Some(actual) {
+                stable += 1
+            } else {
+                stable = 0;
+                last = Some(actual)
+            }
+            let tolerance = GetDpiForWindow(h).max(96) / 6;
+            let pos = actual.0.abs_diff(x).max(actual.1.abs_diff(y));
+            let size = actual.2.abs_diff(width).max(actual.3.abs_diff(height));
+            let on_display = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)
+                == MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+            let state = match l.state {
+                3 => actual.4 && on_display,
+                2 => actual.5,
+                _ => !actual.4 && !actual.5 && on_display,
+            };
+            let exact = state && (matches!(l.state, 2 | 3) || pos.max(size) <= 2);
+            if exact && stable >= 1 {
+                return Outcome::new(PositionConfirmed, "Window positioned");
+            }
+            if stable >= 2 && state && pos.max(size) <= tolerance {
+                return Outcome::new(PositionApproximate, "Approximate position");
+            }
+            if started.elapsed().as_millis() >= verify_ms.clamp(450, 8000) as u128 {
+                return Outcome::new(
+                    PartiallyRestored,
+                    if stable > 0 && state && pos <= tolerance && size > tolerance {
+                        "Application constrained dimensions"
+                    } else {
+                        "Application controls layout"
+                    },
+                );
+            }
+        }
     }
 }
 fn folders() -> Vec<String> {
@@ -390,7 +475,7 @@ pub fn scan_scoped(db: &Db, p: &Project, prefs: &Prefs, automatic: bool) -> Res<
                 layout: Some(win.layout),
                 ..Default::default()
             };
-            if !prefs.allows(&i, p) || automatic && !p.includes(&i, &p.scope) {
+            if !prefs.allows(&i, p) {
                 continue;
             }
             let Some(path) = local(&win.path) else {
@@ -407,6 +492,9 @@ pub fn scan_scoped(db: &Db, p: &Project, prefs: &Prefs, automatic: bool) -> Res<
             };
             let record_id = format!("{}|{}|{:?}", win.path, meta.len(), modified);
             i.key = format!("exe-{:x}", Sha256::digest(record_id.as_bytes()));
+            if automatic && !p.includes(&i, &p.scope) || !prefs.allows(&i, p) {
+                continue;
+            }
             if db.get::<AppRecord>(&i.key)?.is_none() {
                 let Ok(app) = observed(&path, win.package) else {
                     continue;
@@ -562,10 +650,14 @@ pub fn preview(db: &Db, i: &Item) -> Res<String> {
         }
     }
 }
+#[cfg(test)]
 pub fn restore(db: &Db, i: &Item, ordinal: usize) -> Res<String> {
+    Ok(restore_resource(db, i, ordinal)?.msg)
+}
+pub fn restore_resource(db: &Db, i: &Item, ordinal: usize) -> Res<Outcome> {
     let prefs = db.prefs()?;
     if i.kind == "app" {
-        return activation::open(db, i, "", ordinal);
+        return activation::open_resource(db, i, "", ordinal);
     }
     preview(db, i)?;
     if i.kind == "code" {
@@ -585,22 +677,22 @@ pub fn restore(db: &Db, i: &Item, ordinal: usize) -> Res<String> {
             .creation_flags(0x10)
             .spawn()
             .map_err(|_| "Terminal unavailable")?;
-        return Ok("Terminal requested".into());
+        return Ok(Outcome::new(Status::ProcessStarted, "Terminal requested"));
     }
     if prefs.reuse
         && i.kind == "folder"
         && folders().iter().any(|s| s.eq_ignore_ascii_case(&i.path))
     {
-        return Ok("Already open".into());
+        return Ok(Outcome::new(Status::Confirmed, "Already open"));
     }
-    let target = if i.kind == "tab" {
-        i.path.clone()
-    } else {
-        local(&i.path)
-            .ok_or("Missing path")?
-            .to_string_lossy()
-            .into()
-    };
+    check(
+        matches!(i.kind.as_str(), "folder" | "document"),
+        "Unsupported file type",
+    )?;
+    let target = local(&i.path)
+        .ok_or("Missing path")?
+        .to_string_lossy()
+        .into_owned();
     let result = unsafe {
         ShellExecuteW(
             null_mut(),
@@ -617,7 +709,7 @@ pub fn restore(db: &Db, i: &Item, ordinal: usize) -> Res<String> {
             std::io::Error::last_os_error()
         ));
     }
-    Ok("Open requested".into())
+    Ok(Outcome::new(Status::LaunchRequested, "Open requested"))
 }
 pub fn pick(kind: &str) -> Res<Item> {
     let d = rfd::FileDialog::new();

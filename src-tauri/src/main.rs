@@ -2,11 +2,17 @@
 mod assistant;
 mod backup;
 mod bridge;
+mod capabilities;
 mod catalog;
 mod commands;
 mod db;
 mod model;
+#[cfg(windows)]
 mod platform;
+#[cfg(not(windows))]
+#[path = "platform/unix.rs"]
+mod platform;
+mod restore;
 mod scheduler;
 mod security;
 #[cfg(test)]
@@ -17,6 +23,16 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 static PENDING: std::sync::Mutex<Option<Save>> = std::sync::Mutex::new(None);
 #[tauri::command]
 async fn request(app: AppHandle, request: commands::Request) -> Res<serde_json::Value> {
+    #[cfg(not(windows))]
+    if matches!(&request, commands::Request::Credential { remove: false }) {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = send.send(assistant::credential(false));
+        })
+        .map_err(|_| "Unavailable")?;
+        receive.await.map_err(|_| "Cancelled")??;
+        return Ok(serde_json::Value::Null);
+    }
     tauri::async_runtime::spawn_blocking(move || commands::dispatch(app, request))
         .await
         .map_err(|_| "Operation interrupted".to_string())?
@@ -63,6 +79,9 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![request])
         .setup(|app| {
+            if let Ok(db) = bridge::db() {
+                let _ = backup::cleanup(&db);
+            }
             scheduler::start(app.handle().clone());
             let lang = bridge::db()
                 .and_then(|d| d.prefs())

@@ -4,8 +4,14 @@ use std::{
     io::{Read, Write},
     path::PathBuf,
 };
+#[cfg(windows)]
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 pub fn home() -> Res<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let p = xdg("XDG_DATA_HOME", ".local/share")?.join("app.checkpoint.local");
+    #[cfg(target_os = "macos")]
+    let p = user_home()?.join("Library/Application Support/app.checkpoint.local");
+    #[cfg(windows)]
     let p = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Local storage unavailable")?)
         .join("app.checkpoint.local");
     std::fs::create_dir_all(&p).map_err(|_| "Cannot create storage directory")?;
@@ -14,6 +20,25 @@ pub fn home() -> Res<PathBuf> {
 pub fn db() -> Res<Db> {
     Db::open(&home()?.join("checkpoint.sqlite"))
 }
+#[cfg(not(windows))]
+fn user_home() -> Res<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("Home unavailable".into())
+}
+#[cfg(target_os = "linux")]
+fn xdg(key: &str, suffix: &str) -> Res<PathBuf> {
+    Ok(std::env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or(user_home()?.join(suffix)))
+}
+#[cfg(not(windows))]
+pub fn startup(enable: bool) -> Res<()> {
+    check(!enable, "Use system login settings")
+}
+#[cfg(windows)]
 pub fn startup(enable: bool) -> Res<()> {
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
@@ -39,19 +64,56 @@ fn host(browser: &str) -> Res<(&'static str, String)> {
     };
     Ok((name, format!(r"{branch}\NativeMessagingHosts\{name}")))
 }
+fn manifest_path(browser: &str) -> Res<PathBuf> {
+    let (_name, _) = host(browser)?;
+    #[cfg(windows)]
+    return Ok(home()?.join(format!("{browser}.json")));
+    #[cfg(target_os = "linux")]
+    let root = xdg("XDG_CONFIG_HOME", ".config")?.join(match browser {
+        "brave" => "BraveSoftware/Brave-Browser",
+        "edge" => "microsoft-edge",
+        "chrome" if std::env::var_os("CHECKPOINT_CHROMIUM").is_some() => "chromium",
+        _ => "google-chrome",
+    });
+    #[cfg(target_os = "macos")]
+    let root = user_home()?
+        .join("Library/Application Support")
+        .join(match browser {
+            "brave" => "BraveSoftware/Brave-Browser",
+            "edge" => "Microsoft Edge",
+            _ => "Google/Chrome",
+        });
+    #[cfg(not(windows))]
+    Ok(root
+        .join("NativeMessagingHosts")
+        .join(format!("{_name}.json")))
+}
 pub fn register(db: &Db, browser: &str, ext: &str) -> Res<()> {
-    let (name, branch) = host(browser)?;
+    let (name, _branch) = host(browser)?;
     check(
         ext.len() == 32 && ext.bytes().all(|b| (b'a'..=b'p').contains(&b)),
         "Enter the unpacked extension ID",
     )?;
     let origin = format!("chrome-extension://{ext}/");
     let manifest = serde_json::json!({"name":name,"description":"Checkpoint","path":std::env::current_exe().map_err(|_|"Host unavailable")?,"type":"stdio","allowed_origins":[origin]});
-    let file = home()?.join(format!("{browser}.json"));
+    let file = manifest_path(browser)?;
+    #[cfg(not(windows))]
+    {
+        std::fs::create_dir_all(file.parent().ok_or("Host unavailable")?)
+            .map_err(|_| "Host unavailable")?;
+        if file.exists() {
+            check(
+                db.get::<String>(browser)?.is_some_and(|s| !s.is_empty())
+                    && file.symlink_metadata().is_ok_and(|m| m.is_file()),
+                "Registration belongs to another installation",
+            )?;
+        }
+    }
     std::fs::write(&file, manifest.to_string())
         .map_err(|_| "Cannot write native host configuration")?;
+    #[cfg(windows)]
     RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(branch)
+        .create_subkey(_branch)
         .and_then(|(k, _)| k.set_value("", &file.to_string_lossy().as_ref()))
         .map_err(|_| "Cannot register extension")?;
     if db.get::<String>(browser)?.as_ref() != Some(&origin) {
@@ -62,6 +124,14 @@ pub fn register(db: &Db, browser: &str, ext: &str) -> Res<()> {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Message {
+    pub transfer: String,
+    pub states: Vec<String>,
+    pub slot: usize,
+    pub status: String,
+    pub delivered: i64,
+    pub expires: i64,
+    pub project: String,
+    pub policy: String,
     pub browser: String,
     pub profile: String,
     pub op: String,
@@ -152,15 +222,62 @@ pub fn exchange(origin: &str) -> Res<()> {
             m.git.clear()
         }
         m.time = now();
+        m.states.clear();
+        m.transfer.clear();
+        m.project.clear();
         db.put(&box_id, &m)?;
-    } else if m.op == "restore" {
+    } else if matches!(m.op.as_str(), "restore" | "begin" | "ack") {
         let k = format!("out-{box_id}");
-        if let Some(mut saved) = db.get::<Message>(&k)? {
-            if now() - saved.time < 600000 {
-                saved.items.retain(|i| prefs.allows(i, &Project::default()));
-                reply = saved;
+        let mut saved = db.get::<Message>(&k)?.unwrap_or_default();
+        if !saved.items.is_empty() && (0..600000).contains(&(now() - saved.time)) {
+            if saved.transfer.is_empty() {
+                saved.transfer = id();
+                saved.states = vec!["WaitingForCompanion".into(); saved.items.len()];
+                saved.expires = saved.time + 600000;
             }
-            db.put(&k, &Message::default())?;
+            let p = if saved.project.is_empty() {
+                Project::default()
+            } else {
+                db.find(&saved.project)?
+            };
+            check(
+                saved.items.iter().all(|i| prefs.allows(i, &p)),
+                "Transfer blocked",
+            )?;
+            saved.delivered = now();
+            if m.op != "restore" {
+                check(m.transfer == saved.transfer, "Transfer expired")?;
+                let state = saved.states.get_mut(m.slot).ok_or("Invalid selection")?;
+                if m.op == "begin" {
+                    check(*state == "WaitingForCompanion", "Already requested")?;
+                    *state = "LaunchRequested".into();
+                } else {
+                    check(
+                        *state == "LaunchRequested"
+                            && matches!(
+                                m.status.as_str(),
+                                "Confirmed"
+                                    | "Skipped"
+                                    | "Failed"
+                                    | "PartiallyRestored"
+                                    | "Cancelled"
+                            ),
+                        "Invalid acknowledgement",
+                    )?;
+                    *state = m.status;
+                }
+            }
+            record(&db, &saved)?;
+            if saved.states.iter().any(|s| pending(s)) {
+                db.put(&k, &saved)?;
+                if m.op == "restore" {
+                    reply = saved;
+                }
+            } else {
+                db.put(&k, &Message::default())?;
+            }
+        } else {
+            check(m.op == "restore", "Transfer expired")?;
         }
     } else if m.op != "ping" {
         return Err("Unknown message".into());
@@ -180,7 +297,12 @@ pub fn forget(db: &Db, which: &str) -> Res<()> {
     for channel in &channels {
         if which.is_empty() || channel.starts_with(which) {
             db.put(channel, &Message::default())?;
-            db.put(&format!("out-{channel}"), &Message::default())?;
+            let k = format!("out-{channel}");
+            if let Some(mut m) = db.get::<Message>(&k)? {
+                end(&mut m, "Cancelled");
+                record(db, &m)?;
+            }
+            db.put(&k, &Message::default())?;
             db.put(&format!("seen-{channel}"), &0i64)?;
         }
     }
@@ -188,19 +310,32 @@ pub fn forget(db: &Db, which: &str) -> Res<()> {
     db.put("channels", &channels)
 }
 pub fn remove(db: &Db, browser: &str) -> Res<()> {
-    let (_, key) = host(browser)?;
-    let file = home()?.join(format!("{browser}.json"));
-    let root = RegKey::predef(HKEY_CURRENT_USER);
-    if let Ok(k) =
-        root.open_subkey_with_flags(&key, winreg::enums::KEY_READ | winreg::enums::KEY_SET_VALUE)
+    let file = manifest_path(browser)?;
+    #[cfg(windows)]
     {
-        check(
-            k.get_value::<String, _>("")
-                .is_ok_and(|x| std::path::Path::new(&x) == file),
-            "Registration belongs to another installation",
-        )?;
-        k.delete_value("")
-            .map_err(|_| "Cannot remove registration")?;
+        let (_, key) = host(browser)?;
+        let root = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(k) = root
+            .open_subkey_with_flags(&key, winreg::enums::KEY_READ | winreg::enums::KEY_SET_VALUE)
+        {
+            check(
+                k.get_value::<String, _>("")
+                    .is_ok_and(|x| std::path::Path::new(&x) == file),
+                "Registration belongs to another installation",
+            )?;
+            k.delete_value("")
+                .map_err(|_| "Cannot remove registration")?;
+        }
+    }
+    if file.exists() {
+        let raw = std::fs::read(&file).map_err(|_| "Host unavailable")?;
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&raw).map_err(|_| "Host unavailable")?;
+        if manifest["allowed_origins"] == serde_json::json!([db.get::<String>(browser)?])
+            && manifest["path"] == serde_json::json!(std::env::current_exe().ok())
+        {
+            std::fs::remove_file(file).map_err(|_| "Cannot remove registration")?;
+        }
     }
     db.put(browser, &"")?;
     forget(db, browser)
@@ -214,13 +349,18 @@ pub fn connections(db: &Db) -> Res<Vec<serde_json::Value>> {
         let registered = if name == "code" {
             true
         } else {
+            let file = manifest_path(name)?;
+            #[cfg(not(windows))]
+            let linked = true;
+            #[cfg(windows)]
             let (_, key) = host(name)?;
-            let file = home()?.join(format!("{name}.json"));
+            #[cfg(windows)]
+            let linked = RegKey::predef(HKEY_CURRENT_USER)
+                .open_subkey(key)
+                .and_then(|k| k.get_value::<String, _>(""))
+                .is_ok_and(|x| std::path::Path::new(&x) == file);
             !origin.is_empty()
-                && RegKey::predef(HKEY_CURRENT_USER)
-                    .open_subkey(key)
-                    .and_then(|k| k.get_value::<String, _>(""))
-                    .is_ok_and(|x| std::path::Path::new(&x) == file)
+                && linked
                 && std::fs::read(file)
                     .ok()
                     .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok())
@@ -230,15 +370,23 @@ pub fn connections(db: &Db) -> Res<Vec<serde_json::Value>> {
                     })
         };
         let mut seen = 0;
+        let mut expires = 0;
+        let mut delivered = 0;
         for c in db
             .get::<Vec<String>>("channels")?
             .unwrap_or_default()
             .iter()
             .filter(|x| x.starts_with(name))
         {
+            if let Some(m) = db.get::<Message>(&format!("out-{c}"))? {
+                if !m.items.is_empty() && m.expires > expires {
+                    expires = m.expires;
+                    delivered = m.delivered;
+                }
+            }
             seen = seen.max(db.get::<i64>(&format!("seen-{c}"))?.unwrap_or_default())
         }
-        result.push(serde_json::json!({"name":name,"registered":registered,"seen":seen}));
+        result.push(serde_json::json!({"name":name,"registered":registered,"seen":seen,"expires":expires,"delivered":delivered}));
     }
     Ok(result)
 }
@@ -260,12 +408,67 @@ pub fn channel(db: &Db, i: &Item) -> Res<String> {
     };
     check(
         db.get::<i64>(&format!("seen-{key}"))?
-            .is_some_and(|v| (0..900000).contains(&(now() - v))),
-        "Transfer expired",
+            .is_some_and(|v| v > 0),
+        "Reconnect browser",
     )?;
     Ok(key)
 }
-pub fn queue(db: &Db, items: Vec<Item>) -> Res<()> {
+fn pending(s: &str) -> bool {
+    matches!(s, "WaitingForCompanion" | "LaunchRequested")
+}
+fn end(m: &mut Message, status: &str) {
+    for s in &mut m.states {
+        if pending(s) {
+            *s = if s == "LaunchRequested" {
+                "PartiallyRestored"
+            } else {
+                status
+            }
+            .into()
+        }
+    }
+}
+fn record(db: &Db, m: &Message) -> Res<()> {
+    if m.transfer.is_empty() {
+        return Ok(());
+    }
+    db.put(
+        &format!("transfer-{}", m.transfer),
+        &(m.expires, &m.states, m.delivered),
+    )
+}
+pub fn poll(db: &Db, transfer: &str, cancel: bool) -> Res<serde_json::Value> {
+    check(uuid::Uuid::parse_str(transfer).is_ok(), "Invalid transfer")?;
+    let tx = crate::db::sql(rusqlite::Transaction::new_unchecked(
+        &db.0,
+        rusqlite::TransactionBehavior::Immediate,
+    ))?;
+    let (expires, mut states, delivered) = db
+        .get::<(i64, Vec<String>, i64)>(&format!("transfer-{transfer}"))?
+        .ok_or("Transfer expired")?;
+    if cancel || now() >= expires {
+        for c in db.get::<Vec<String>>("channels")?.unwrap_or_default() {
+            let k = format!("out-{c}");
+            if let Some(mut m) = db.get::<Message>(&k)? {
+                if m.transfer == transfer {
+                    end(&mut m, if cancel { "Cancelled" } else { "Failed" });
+                    record(db, &m)?;
+                    states = m.states;
+                    db.put(&k, &Message::default())?;
+                }
+            }
+        }
+    }
+    crate::db::sql(tx.commit())?;
+    for s in &mut states {
+        if s == "LaunchRequested" {
+            *s = "WaitingForCompanion".into()
+        }
+    }
+    Ok(serde_json::json!({"expires":expires,"delivered":delivered,"states":states}))
+}
+pub fn queue(db: &Db, items: Vec<Item>, project: String, policy: String) -> Res<String> {
+    let transfer = id();
     let mut batches = std::collections::HashMap::<String, Vec<Item>>::new();
     for i in items {
         batches.entry(channel(db, &i)?).or_default().push(i)
@@ -274,6 +477,7 @@ pub fn queue(db: &Db, items: Vec<Item>) -> Res<()> {
         &db.0,
         rusqlite::TransactionBehavior::Immediate,
     ))?;
+    check(batches.len() == 1, "Select one profile")?;
     for (channel, items) in batches {
         let k = format!("out-{channel}");
         check(
@@ -281,7 +485,16 @@ pub fn queue(db: &Db, items: Vec<Item>) -> Res<()> {
                 .is_some_and(|m| !m.items.is_empty() && now() - m.time < 600000),
             "Pending transfer",
         )?;
+        if let Some(mut old) = db.get::<Message>(&k)? {
+            end(&mut old, "Failed");
+            record(db, &old)?;
+        }
         let message = Message {
+            project: project.clone(),
+            policy: policy.clone(),
+            transfer: transfer.clone(),
+            states: vec!["WaitingForCompanion".into(); items.len()],
+            expires: now() + 600000,
             items,
             op: "restore".into(),
             time: now(),
@@ -291,7 +504,49 @@ pub fn queue(db: &Db, items: Vec<Item>) -> Res<()> {
             serde_json::to_vec(&message).is_ok_and(|v| v.len() < 990000),
             "Select fewer resources",
         )?;
+        record(db, &message)?;
         db.put(&k, &message)?;
     }
-    crate::db::sql(tx.commit())
+    crate::db::sql(tx.commit())?;
+    Ok(transfer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partial_ack_expiry_and_cancel() -> Res<()> {
+        let db = Db::open(std::path::Path::new(":memory:"))?;
+        db.put("channels", &vec!["code"])?;
+        db.put("seen-code", &1i64)?;
+        let items = vec![
+            Item {
+                kind: "code".into(),
+                ..Default::default()
+            };
+            3
+        ];
+        let token = queue(&db, items.clone(), "p".into(), "allow".into())?;
+        assert!(queue(&db, items, "p".into(), "allow".into()).is_err());
+        let mut msg = db.get::<Message>("out-code")?.unwrap();
+        msg.states[0] = "Confirmed".into();
+        msg.states[1] = "LaunchRequested".into();
+        record(&db, &msg)?;
+        db.put("out-code", &msg)?;
+        assert_eq!(
+            poll(&db, &token, false)?["states"][1],
+            "WaitingForCompanion"
+        );
+        let result = poll(&db, &token, true)?;
+        assert_eq!(
+            result["states"],
+            serde_json::json!(["Confirmed", "PartiallyRestored", "Cancelled"])
+        );
+        msg.transfer = id();
+        msg.expires = now() - 1;
+        record(&db, &msg)?;
+        db.put("out-code", &msg)?;
+        assert_eq!(poll(&db, &msg.transfer, false)?["states"][2], "Failed");
+        Ok(())
+    }
 }

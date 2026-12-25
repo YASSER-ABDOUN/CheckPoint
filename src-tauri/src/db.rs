@@ -6,15 +6,45 @@ pub fn sql<T>(result: rusqlite::Result<T>) -> Res<T> {
     result.map_err(|_| "Local database unavailable. Check free space and file permissions.".into())
 }
 pub struct Db(pub Connection);
+const PLATFORM_ID: i32 = if cfg!(windows) {
+    0x43505733
+} else if cfg!(target_os = "macos") {
+    0x43504d33
+} else {
+    0x43504c33
+};
+pub fn local_format(c: &Connection) -> Res<()> {
+    let marker: i32 = sql(c.query_row("PRAGMA application_id", [], |r| r.get(0)))?;
+    check(
+        marker == PLATFORM_ID || marker == 0 && cfg!(any(test, windows)),
+        "Use a portable backup from the original computer",
+    )
+}
 impl Db {
     pub fn open(path: &Path) -> Res<Self> {
         let mut c = sql(Connection::open(path))?;
         sql(c.execute_batch("PRAGMA foreign_keys=ON;PRAGMA secure_delete=ON;PRAGMA trusted_schema=OFF;PRAGMA busy_timeout=5000;"))?;
         let v: i32 = sql(c.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
-        check(v <= 2, "Newer database version")?;
+        check(v <= 3, "Newer database version")?;
+        if v > 0 {
+            local_format(&c)?;
+        }
+        if (1..3).contains(&v) && path.is_file() {
+            let copy = path.with_extension(format!("before-v3-{}.sqlite", id()));
+            sql(c.backup("main", &copy, None::<fn(rusqlite::backup::Progress)>))?;
+            let b = sql(Connection::open_with_flags(
+                copy,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ))?;
+            check(
+                sql(b.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)))? == "ok",
+                "Backup integrity failed",
+            )?;
+        }
         if v == 0 {
             let t = sql(c.transaction())?;
             sql(t.execute_batch(include_str!("../migrations/001.sql")))?;
+            sql(t.pragma_update(None, "application_id", PLATFORM_ID))?;
             sql(t.commit())?;
         }
         if v < 2 {
@@ -23,6 +53,21 @@ impl Db {
             sql(t.commit())?;
         }
         let db = Self(c);
+        if v < 3 {
+            let tx = sql(db.0.unchecked_transaction())?;
+            sql(tx.execute_batch(include_str!("../migrations/003.sql")))?;
+            sql(tx.pragma_update(None, "application_id", PLATFORM_ID))?;
+            for mut p in db.projects()? {
+                if p.scope.is_empty() {
+                    p.scope = DEFAULT_SCOPE.into();
+                    sql(tx.execute(
+                        "UPDATE projects SET data=? WHERE id=?",
+                        params![seal(&p)?, p.id],
+                    ))?;
+                }
+            }
+            sql(tx.commit())?;
+        }
         if !sql(db
             .0
             .query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |r| {
@@ -72,8 +117,14 @@ impl Db {
             .ok_or("Project unavailable".into())
     }
     pub fn project(&self, mut p: Project) -> Res<String> {
+        if p.scope.is_empty() {
+            p.scope = DEFAULT_SCOPE.into()
+        }
         check(
-            valid(&p.name, 256)
+            matches!(
+                p.scope.as_str(),
+                "project" | "workspace" | "applications" | "custom"
+            ) && valid(&p.name, 256)
                 && !p.name.trim().is_empty()
                 && valid(&p.path, 32767)
                 && p.auto <= 10080
@@ -151,6 +202,7 @@ impl Db {
         }))?
         .collect())?;
         Ok(Library {
+            capabilities: crate::capabilities::report(),
             total: sql(self
                 .0
                 .query_row("SELECT count(*) FROM saves", [], |r| r.get::<_, i64>(0)))?
@@ -334,8 +386,12 @@ impl Db {
         Ok(s.id)
     }
     pub fn status(&self, k: &str, op: &str) -> Res<()> {
+        self.status_checked(k, op, None)
+    }
+    pub fn status_checked(&self, k: &str, op: &str, rev: Option<i64>) -> Res<()> {
         let tx = sql(self.0.unchecked_transaction())?;
         let s = self.save(k)?;
+        check(rev.is_none_or(|n| n == s.updated), "Refresh library")?;
         let mut p = self.find(&s.project)?;
         match op {
             "Trash" if !s.details.protected && s.deleted == 0 => {

@@ -1,5 +1,5 @@
 import { t } from "./locale";
-export const edition = "0.2.0";
+export const edition = "0.3.0";
 export const articles = [
   [
     "New Checkpoint",
@@ -95,28 +95,85 @@ export const articles = [
   section,
   body: (lang: string) => (lang === "ar" ? ar : lang === "fr" ? fr : en),
 }));
-export function retrieve(q: string) {
-  const words = q
-    .toLowerCase()
+
+const normalize = (s: string) =>
+  s
+    .normalize("NFKD")
+    .replace(/[\p{M}ـ]/gu, "")
+    .replace(/[إأآ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .toLowerCase();
+const synonyms: Record<string, string> = {
+  recover: "restore",
+  restore: "restore",
+  استرجاع: "استعادة",
+  رجع: "استعادة",
+  sauver: "sauvegarde",
+  backup: "backup",
+  revit: "cp-205",
+  position: "cp-205",
+  claude: "cp-203",
+  geometry: "cp-205",
+  متصفح: "browser",
+  onglets: "browser",
+  مساحة: "storage",
+};
+function near(word: string, token: string) {
+  if (word.length < 4 || Math.abs(word.length - token.length) > 1) return false;
+  let i = 0,
+    j = 0,
+    edits = 0;
+  while (i < word.length && j < token.length) {
+    if (word[i] === token[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    if (++edits > 1) return false;
+    if (word.length >= token.length) i++;
+    if (token.length >= word.length) j++;
+  }
+  return edits + word.length - i + token.length - j <= 1;
+}
+const split = (s: string) =>
+  normalize(s)
     .split(/[^\p{L}\d-]+/u)
     .filter(
       (w) =>
         w.length > 2 &&
         !["how", "can", "the", "why", "does", "une", "les", "كيف"].includes(w),
     );
+export function retrieve(q: string) {
+  const words = split(q)
+    .slice(0, 24)
+    .flatMap((w) => (synonyms[w] ? [w, synonyms[w]] : [w]));
   return articles
     .map((a) => {
-      const hay = (a.title + " " + t(a.title) + " " + a.terms).toLowerCase();
+      const title = normalize(a.title + " " + t(a.title)),
+        terms = normalize(a.terms),
+        body = normalize(["en", "fr", "ar"].map(a.body).join(" ")),
+        keys = split(title + " " + terms);
       return {
         a,
         score: words.reduce(
-          (score, w) =>
-            score + (hay.includes(w) ? (w.startsWith("cp-") ? 5 : 1) : 0),
-          q === a.title || q === t(a.title) ? 20 : 0,
+          (n, w) =>
+            n +
+            (w.startsWith("cp-") && terms.includes(w)
+              ? 50
+              : title.includes(w)
+                ? 12
+                : terms.includes(w)
+                  ? 8
+                  : body.includes(w)
+                    ? 3
+                    : keys.some((k) => near(w, k))
+                      ? 2
+                      : 0),
+          q === t(a.title) ? 30 : 0,
         ),
       };
     })
     .sort((a, b) => b.score - a.score)
-    .filter((r) => r.score || !q)
+    .filter((r) => r.score || !q.trim())
     .map((r) => r.a);
 }

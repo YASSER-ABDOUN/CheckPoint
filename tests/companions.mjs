@@ -34,7 +34,16 @@ for (const [source, item] of [
   const blob = db.prepare("SELECT data FROM vault WHERE id=?").get(key).data;
   assert(!Buffer.from(blob).includes(item.name));
   stage("out-" + key, { op: "restore", items, time: Date.now() });
-  const result = exchange(source, { op: "restore" }).items[0];
+  const delivery = exchange(source, { op: "restore" }),
+    transfer = delivery.transfer,
+    result = delivery.items[0];
+  assert.equal(exchange(source, { op: "restore" }).transfer, transfer);
+  assert.equal(exchange(source, { op: "begin", transfer, slot: 0 }).op, "ok");
+  assert.equal(exchange(source, { op: "begin", transfer, slot: 0 }), null);
+  assert.equal(
+    exchange(source, { op: "ack", transfer, slot: 0, status: "Confirmed" }).op,
+    "ok",
+  );
   for (const [k, v] of Object.entries(item)) assert.equal(result[k], v);
   assert.deepEqual(exchange(source, { op: "restore" }).items, []);
 }

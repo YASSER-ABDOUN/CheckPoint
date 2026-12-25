@@ -116,8 +116,10 @@ fn isolated_restore_windows() -> Res<()> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let count = windows().len();
+    let restore_start = std::time::Instant::now();
     let first = activation::open(&db, &item, "two", 0);
     let second = activation::open(&db, &item, "two", 1);
+    println!("Two isolated window reuses {:?}", restore_start.elapsed());
     child.wait().unwrap();
     assert_eq!(count, 2);
     assert_eq!(first?, "Reused window");

@@ -25,7 +25,7 @@ pub fn clean_url(raw: &str) -> Option<String> {
     sanitize_url(raw, "strict")
 }
 pub fn sanitize_url(raw: &str, mode: &str) -> Option<String> {
-    if !valid(raw, 4096) {
+    if !valid(raw, 4096) || raw.chars().any(char::is_control) || raw.contains('\\') {
         return None;
     }
     let mut u = url::Url::parse(raw).ok()?;
@@ -52,33 +52,21 @@ pub fn sanitize_url(raw: &str, mode: &str) -> Option<String> {
         }
         u.set_fragment(None)
     }
-    if u.query_pairs().any(|(k, v)| sensitive(&k) || sensitive(&v))
-        || u.fragment().is_some_and(sensitive)
-    {
-        return None;
-    }
-    let lower = u.as_str().to_lowercase();
-    if u.path().contains('%')
-        || [
-            "login",
-            "sign-in",
-            "signin",
-            "auth",
-            "token",
-            "password",
-            "reset",
-            "session",
-            "invite",
-            "callback",
-            "secret",
-            "verify",
-            "magic-link",
-            "%25",
-            "/s/",
-        ]
-        .iter()
-        .any(|s| lower.contains(s))
-        || u.path().split('/').any(|x| x.len() > 36)
+    let decode = |s: &str| {
+        percent_encoding::percent_decode_str(s)
+            .decode_utf8()
+            .ok()
+            .map(|v| v.into_owned())
+    };
+    let path = decode(u.path())?;
+    let fragment = decode(u.fragment().unwrap_or(""))?;
+    if path.matches('/').count() != u.path().matches('/').count()
+        || sensitive(&path)
+        || sensitive(u.host_str()?)
+        || sensitive(&fragment)
+        || u.query_pairs()
+            .any(|(k, v)| sensitive(&k) || sensitive(&v) || k.eq_ignore_ascii_case("code"))
+        || u.as_str().len() > 4096
     {
         return None;
     }
@@ -219,12 +207,21 @@ pub struct Project {
     pub domains: Vec<String>,
     pub exclude: Vec<String>,
     pub scope: String,
+    pub refs: Vec<String>,
     pub auto: u32,
     pub skip: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Prefs {
+    pub ai_wait: u64,
+    pub performance: bool,
+    pub opacity: u8,
+    pub blur: u8,
+    pub zoom: u8,
+    pub material: bool,
+    pub assistant_key: String,
+    pub verify_ms: u32,
     pub privacy: bool,
     pub allow: Vec<String>,
     pub strategy: String,
@@ -265,6 +262,14 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            ai_wait: 150,
+            performance: false,
+            opacity: 84,
+            blur: 20,
+            zoom: 100,
+            material: true,
+            assistant_key: "Ctrl+Shift+A".into(),
+            verify_ms: 2400,
             privacy: false,
             allow: vec![],
             strategy: "adaptive".into(),
@@ -345,6 +350,7 @@ pub struct Event {
 }
 #[derive(Serialize)]
 pub struct Library {
+    pub capabilities: serde_json::Value,
     pub projects: Vec<Project>,
     pub saves: Vec<Save>,
     pub prefs: Prefs,
@@ -356,30 +362,104 @@ pub struct Library {
 
 fn sensitive(s: &str) -> bool {
     let lower = s.to_lowercase();
-    [
-        "pass",
-        "oauth",
-        "token",
-        "secret",
-        "credential",
-        "session",
-        "bearer",
-        "code",
-        "jwt",
-        "key",
-        "signature",
-        "ticket",
-        "saml",
-        "auth",
-        "%",
-        "@",
-    ]
-    .iter()
-    .any(|x| lower.contains(x))
-        || s.split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|x| x.len() > 24)
+    s.chars()
+        .any(|c| c.is_control() || matches!(c, '%' | '@' | '\\' | '\u{fffd}'))
+        || lower.contains("/s/")
+        || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|x| {
+            matches!(
+                x,
+                "login"
+                    | "signin"
+                    | "auth"
+                    | "oauth"
+                    | "oauth2"
+                    | "token"
+                    | "password"
+                    | "pass"
+                    | "reset"
+                    | "session"
+                    | "invite"
+                    | "callback"
+                    | "secret"
+                    | "verify"
+                    | "credential"
+                    | "bearer"
+                    | "jwt"
+                    | "key"
+                    | "signature"
+                    | "ticket"
+                    | "saml"
+                    | "apikey"
+                    | "accesskey"
+                    | "magiclink"
+            ) || x.len() > 24
+        })
+        || ["sign-in", "magic-link", "code="]
+            .iter()
+            .any(|x| lower.contains(x))
 }
+pub const DEFAULT_SCOPE: &str = "project";
 impl Project {
+    pub fn reusable(&self) -> bool {
+        self.scope == "workspace"
+            || self.apps.iter().any(|v| !v.trim().is_empty())
+            || (self.scope != "applications"
+                && (!self.path.trim().is_empty()
+                    || self
+                        .roots
+                        .iter()
+                        .chain(&self.domains)
+                        .any(|v| !v.trim().is_empty())
+                    || self.scope == "custom" && self.refs.iter().any(|v| !v.trim().is_empty())))
+    }
+
+    pub fn schedulable(&self, prefs: &Prefs) -> bool {
+        let enabled = |kind: &str| !prefs.skip.iter().chain(&self.skip).any(|v| v == kind);
+        if !self.reusable() {
+            return false;
+        }
+        if self.scope == "workspace" {
+            return ["app", "folder", "code", "tab"].iter().any(|k| enabled(k));
+        }
+        if enabled("app")
+            && self.apps.iter().any(|s| {
+                !s.trim().is_empty()
+                    && prefs.allows(
+                        &Item {
+                            kind: "app".into(),
+                            name: s.trim().into(),
+                            ..Default::default()
+                        },
+                        self,
+                    )
+            })
+        {
+            return true;
+        }
+        if self.scope == "applications" {
+            return false;
+        }
+        if (enabled("folder") || enabled("code"))
+            && std::iter::once(&self.path)
+                .chain(&self.roots)
+                .any(|r| !r.trim().is_empty())
+        {
+            return true;
+        }
+        if enabled("tab") && self.domains.iter().any(|v| !v.trim().is_empty()) {
+            return true;
+        }
+        self.scope == "custom"
+            && self.refs.iter().any(|v| {
+                if v.starts_with("exe-") || v.starts_with("desktop-") {
+                    enabled("app")
+                } else if v.starts_with("tab:") || v.starts_with("http") {
+                    enabled("tab")
+                } else {
+                    !v.trim().is_empty() && (enabled("folder") || enabled("code"))
+                }
+            })
+    }
     pub fn owns(&self, i: &Item) -> bool {
         match i.kind.as_str() {
             "app" => self
@@ -397,8 +477,8 @@ impl Project {
                 }),
             _ => std::iter::once(&self.path).chain(&self.roots).any(|r| {
                 !r.trim().is_empty()
-                    && std::path::Path::new(&i.path.to_lowercase())
-                        .starts_with(r.trim().to_lowercase())
+                    && std::path::Path::new(&normalize_path(&i.path))
+                        .starts_with(normalize_path(r.trim()))
                     && !i.path.split(['\\', '/']).any(|p| p == "..")
             }),
         }
@@ -407,8 +487,29 @@ impl Project {
         match mode {
             "workspace" => true,
             "applications" => i.kind == "app" && self.owns(i),
-            "custom" => false,
+            "custom" => {
+                self.scope == "custom"
+                    && (self.owns(i)
+                        || self.refs.iter().any(|v| {
+                            !v.is_empty()
+                                && match i.kind.as_str() {
+                                    "app" => v == &i.key,
+                                    "tab" => {
+                                        *v == format!("tab:{}:{}:{}", i.browser, i.profile, i.path)
+                                            || v == &i.path
+                                    }
+                                    _ => v == &i.path,
+                                }
+                        }))
+            }
             _ => self.owns(i),
         }
+    }
+}
+fn normalize_path(s: &str) -> String {
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s.to_owned()
     }
 }

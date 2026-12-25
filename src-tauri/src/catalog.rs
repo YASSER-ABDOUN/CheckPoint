@@ -35,6 +35,7 @@ impl Db {
         Ok(h.finalize().to_vec())
     }
     pub(crate) fn index(&self, s: &Save) -> Res<()> {
+        self.index_text(s)?;
         let mut summary = s.details.clone();
         summary.shot.clear();
         summary.git.clear();
@@ -110,6 +111,9 @@ impl Db {
             ))
         }))?
         .collect::<rusqlite::Result<Vec<_>>>())?;
+        self.summaries(rows)
+    }
+    fn summaries(&self, rows: Vec<(String, i64, i64, i64, i64)>) -> Res<Vec<Save>> {
         let mut result = Vec::new();
         for (id, created, restored, deleted, updated) in rows {
             let e = if let Some(e) = self.entry(&id)? {
@@ -155,5 +159,274 @@ impl Db {
             .prepare("SELECT project,slot FROM saves WHERE deleted=0 AND kind='manual'"))?;
         let rows = sql(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?;
         sql(rows.collect())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Query {
+    page: String,
+    project: String,
+    query: String,
+    filter: String,
+    sort: String,
+    tag: String,
+    omit: String,
+}
+impl Default for Query {
+    fn default() -> Self {
+        Self {
+            page: "All Checkpoints".into(),
+            project: String::new(),
+            query: String::new(),
+            filter: "All types".into(),
+            sort: "Date".into(),
+            tag: String::new(),
+            omit: String::new(),
+        }
+    }
+}
+fn normalize(s: &str) -> String {
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    s.nfkd()
+        .filter(|c| !is_combining_mark(*c) && *c != 'ـ')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+// The in-memory search cache is bounded and keyed by the exact protected bytes.
+// No launch identities or thumbnails ever enter it.
+use std::sync::{Arc, LazyLock, Mutex};
+#[derive(Serialize, Deserialize)]
+struct SearchRow {
+    id: String,
+    revision: i64,
+    name: String,
+    tags: String,
+    pinned: bool,
+    protected: bool,
+    favorite: bool,
+    imported: bool,
+    text: String,
+}
+#[derive(Default)]
+struct SearchCache {
+    entries: std::collections::HashMap<[u8; 32], Arc<SearchRow>>,
+    bytes: usize,
+}
+static CACHE: LazyLock<Mutex<SearchCache>> = LazyLock::new(|| Mutex::new(SearchCache::default()));
+pub fn clear_cache() {
+    if let Ok(mut c) = CACHE.lock() {
+        *c = SearchCache::default()
+    }
+}
+impl Db {
+    fn search_row(
+        &self,
+        k: &str,
+        rev: i64,
+        blob: Option<Vec<u8>>,
+        cache: bool,
+    ) -> Res<Arc<SearchRow>> {
+        let Some(blob) = blob else {
+            return self.index_text(&self.save(k)?);
+        };
+        let digest: [u8; 32] = Sha256::digest(&blob).into();
+        if cache {
+            if let Some(row) = CACHE
+                .lock()
+                .map_err(|_| "Refresh library")?
+                .entries
+                .get(&digest)
+                .cloned()
+            {
+                check(row.id == k && row.revision == rev, "Refresh library")?;
+                return Ok(row);
+            }
+        }
+        let row: Arc<SearchRow> = match read::<SearchRow>(&blob) {
+            Ok(data) => Arc::new(data),
+            Err(_) => {
+                let _: String = read(&blob)?;
+                return self.index_text(&self.save(k)?);
+            }
+        };
+        check(row.id == k && row.revision == rev, "Refresh library")?;
+        if cache && blob.len() <= 256 * 1024 {
+            let mut c = CACHE.lock().map_err(|_| "Refresh library")?;
+            if c.entries.len() >= 4096 || c.bytes + blob.len() > 8 * 1024 * 1024 {
+                *c = SearchCache::default()
+            }
+            if c.entries.insert(digest, row.clone()).is_none() {
+                c.bytes += blob.len()
+            }
+        }
+        Ok(row)
+    }
+    fn index_text(&self, s: &Save) -> Res<Arc<SearchRow>> {
+        let d = &s.details;
+        let text = normalize(
+            &[
+                &d.name,
+                &d.description,
+                &d.notes,
+                &d.task,
+                &d.next,
+                &d.blockers,
+                &d.tags,
+            ]
+            .into_iter()
+            .chain(s.items.iter().map(|i| &i.name))
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
+        );
+        let entry = SearchRow {
+            id: s.id.clone(),
+            revision: s.updated,
+            name: normalize(&d.name),
+            tags: normalize(&d.tags),
+            pinned: d.pinned,
+            protected: d.protected,
+            favorite: d.favorite,
+            imported: d.imported,
+            text,
+        };
+        sql(self.0.execute(
+            "INSERT OR REPLACE INTO search_data VALUES(?,?)",
+            params![s.id, seal(&entry)?],
+        ))?;
+        Ok(Arc::new(entry))
+    }
+    pub fn selected(&self, ids: Vec<String>) -> Res<Vec<Save>> {
+        check(ids.len() <= 100, "Invalid page")?;
+        let mut q = sql(self
+            .0
+            .prepare("SELECT id,created,restored,deleted,updated FROM saves WHERE id=?"))?;
+        let mut rows = vec![];
+        for id in ids {
+            if let Some(row) = sql(q
+                .query_row([id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .optional())?
+            {
+                rows.push(row)
+            }
+        }
+        self.summaries(rows)
+    }
+    pub fn query(&self, q: Query) -> Res<Vec<(String, i64)>> {
+        let cache = !self.prefs()?.privacy;
+        let projects: std::collections::HashMap<_, _> = self
+            .projects()?
+            .into_iter()
+            .map(|p| (p.id, (p.archived, normalize(&p.name))))
+            .collect();
+        let words = normalize(q.query.trim());
+        let tag = normalize(q.tag.trim());
+        let mut st=sql(self.0.prepare("SELECT s.id,s.updated,s.project,s.kind,s.slot,x.data FROM saves s LEFT JOIN search_data x ON x.owner=s.id WHERE (s.deleted>0)=?1 AND (?2='' OR s.project=?2) AND s.id<>?3 ORDER BY s.updated DESC,s.rowid DESC"))?;
+        let mut rows = sql(st.query(params![q.page == "Recently Deleted", q.project, q.omit]))?;
+        let mut hits = vec![];
+        while let Some(row) = sql(rows.next())? {
+            let k: String = sql(row.get(0))?;
+            let updated: i64 = sql(row.get(1))?;
+            let project: String = sql(row.get(2))?;
+            let kind: String = sql(row.get(3))?;
+            let slot: i64 = sql(row.get(4))?;
+            let Some((archived, project_name)) = projects.get(&project) else {
+                continue;
+            };
+            if q.page != "Recently Deleted"
+                && q.page != "Compare"
+                && *archived
+                && q.project.is_empty()
+            {
+                continue;
+            }
+            let mut name = String::new();
+            let mut pin = false;
+            if q.page != "Home"
+                || !words.is_empty()
+                || !tag.is_empty()
+                || q.filter != "All types"
+                || q.sort != "Date"
+            {
+                let d = self.search_row(&k, updated, sql(row.get(5))?, cache)?;
+                if q.page == "Favorites" && !d.favorite
+                    || !tag.is_empty() && !d.tags.contains(&tag)
+                    || !match q.filter.as_str() {
+                        "All types" => true,
+                        "Protected" => d.protected,
+                        "Imported" => d.imported,
+                        "Favorites" => d.favorite,
+                        other => kind == other,
+                    }
+                {
+                    continue;
+                }
+                if !words
+                    .split_whitespace()
+                    .all(|word| project_name.contains(word) || d.text.contains(word))
+                {
+                    continue;
+                }
+                pin = d.pinned;
+                if q.sort == "Name" {
+                    name = d.name.clone()
+                }
+            }
+            hits.push((k, updated, pin, name, slot));
+            if q.page == "Home" && q.sort == "Date" && hits.len() == 12 {
+                break;
+            }
+        }
+        hits.sort_by(|a, b| {
+            b.2.cmp(&a.2).then_with(|| match q.sort.as_str() {
+                "Name" => a.3.cmp(&b.3),
+                "Slot" => a.4.cmp(&b.4),
+                _ => b.1.cmp(&a.1),
+            })
+        });
+        Ok(hits.into_iter().map(|(k, ts, ..)| (k, ts)).collect())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn deep_search() -> Res<()> {
+        let db = Db::open(std::path::Path::new(":memory:"))?;
+        let project = db.projects()?[0].id.clone();
+        let k = db.write(
+            Save {
+                kind: "manual".into(),
+                slot: 1,
+                project,
+                details: Details {
+                    name: "fixture".into(),
+                    notes: format!("{} École كِتاب", "x".repeat(600)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Created",
+        )?;
+        let q = Query {
+            query: "ecole كتاب".into(),
+            ..Default::default()
+        };
+        assert_eq!(db.query(q)?[0].0, k);
+        let bytes: Vec<u8> =
+            db.0.query_row("SELECT data FROM search_data", [], |r| r.get(0))
+                .unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("ecole"));
+        db.status(&k, "Trash")?;
+        assert!(db
+            .query(Query {
+                page: "Home".into(),
+                ..Default::default()
+            })?
+            .is_empty());
+        Ok(())
     }
 }

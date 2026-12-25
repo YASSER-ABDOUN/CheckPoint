@@ -15,3 +15,15 @@ Package IDs come from local processes. [ActivateApplication](https://learn.micro
 ## Optional services
 
 The scheduler owns routine status reporting and account-bound backups. Recovery is a validated additive transaction. See [recovery](recovery.md). The [assistant](assistant.md) uses local retrieval first. Only the backend can resolve an approved short-lived model request. No assistant tools, dynamic command execution or remote webview content are enabled.
+
+## 0.3.0 data flow
+
+The Tauri command enum passes stored IDs, revisions and item indices across the boundary. The Rust platform module resolves to Win32 or to the Unix adapter and the compiled GIO or AppKit bridge. Shared capability reports tell the UI which controls apply. Native code handles keyring operations, desktop discovery and activation. No shell command or desktop entry content is accepted from a portable archive.
+
+The frontend keeps an immutable original selection with append-only per-item attempts. Confirmed resources stay complete across retries. Per-profile messages claim each index before opening it. A receipt advances that index or leaves it uncertain. SQLite stores the encrypted payload separately from the transfer status. The dialog polls while open.
+
+The catalog holds abbreviated summaries and separate protected full search text. Queries return ordered IDs and revisions after filtering. The UI requests named summaries in pages of 40 and full details only on demand. A search can still decrypt many rows. The page holds IDs for all matches. Two workers check availability. Browser rendering containment skips work for off-screen resources. There is no claim of constant memory for unlimited libraries.
+
+The renderer uses shared material layers for the shell, inspector, settings and assistant. System color, solid mode, performance, zoom, contrast and reduced motion are separate settings. CSS logical edges mirror the assistant in Arabic.
+
+The search row holds normalized text, revision, sort keys and filters as a single authenticated local record. A matching digest allows repeated searches to use a bounded in-process cache. It is never used to authorize opening anything. The cache is bypassed in privacy mode. The resource preview always reads the saved record. Profiling commands and scope are described in [the test report](../TESTING_REPORT.md).

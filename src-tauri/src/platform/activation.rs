@@ -72,7 +72,17 @@ fn eligible(w: &Window, app: &AppRecord) -> bool {
 fn matches_new(before: &HashSet<usize>, current: usize) -> bool {
     !before.contains(&current)
 }
+#[cfg(test)]
 pub fn open(db: &Db, item: &Item, run: &str, ordinal: usize) -> Res<String> {
+    let result = open_resource(db, item, run, ordinal)?;
+    Ok(if result.code.is_empty() {
+        result.msg
+    } else {
+        format!("{} · {}", result.code, result.method)
+    })
+}
+pub fn open_resource(db: &Db, item: &Item, run: &str, ordinal: usize) -> Res<Outcome> {
+    use Status::*;
     let epoch = CANCEL.load(Ordering::SeqCst);
     let prefs = db.prefs()?;
     let mut used = USED.lock().map_err(|_| "CP-204")?;
@@ -81,10 +91,11 @@ pub fn open(db: &Db, item: &Item, run: &str, ordinal: usize) -> Res<String> {
         used.0 = run.to_owned();
         used.1.clear()
     }
-    let visible: Vec<_> = windows()
+    let mut visible: Vec<_> = windows()
         .into_iter()
         .filter(|w| eligible(w, &app))
         .collect();
+    visible.sort_by_key(|w| crate::restore::distance(item.layout.as_ref(), &w.layout));
     let mut target = if prefs.reuse {
         visible
             .iter()
@@ -95,6 +106,8 @@ pub fn open(db: &Db, item: &Item, run: &str, ordinal: usize) -> Res<String> {
         None
     };
     let mut method = "Reused window";
+    let mut reused = target.is_some();
+    let foreground = unsafe { GetForegroundWindow() };
     if target.is_none() {
         let before = visible.iter().map(|w| w.h as usize).collect::<HashSet<_>>();
         if epoch != CANCEL.load(Ordering::SeqCst) {
@@ -111,8 +124,15 @@ pub fn open(db: &Db, item: &Item, run: &str, ordinal: usize) -> Res<String> {
             delay = (delay + 70).min(550);
             if let Some(w) = windows()
                 .into_iter()
-                .find(|w| eligible(w, &app) && matches_new(&before, w.h as usize))
+                .filter(|w| {
+                    eligible(w, &app)
+                        && !used.1.contains(&(w.h as usize))
+                        && (matches_new(&before, w.h as usize)
+                            || unsafe { GetForegroundWindow() == w.h && foreground != w.h })
+                })
+                .min_by_key(|w| crate::restore::distance(item.layout.as_ref(), &w.layout))
             {
+                reused = before.contains(&(w.h as usize));
                 target = Some(w.h);
                 break;
             }
@@ -122,25 +142,36 @@ pub fn open(db: &Db, item: &Item, run: &str, ordinal: usize) -> Res<String> {
         return Err("Cancelled".into());
     }
     let Some(h) = target else {
-        return Ok(format!("CP-204 · {method}"));
+        return Ok(Outcome::new(
+            ProcessStarted,
+            if visible.is_empty() {
+                "No visible window"
+            } else {
+                "No independent window"
+            },
+        )
+        .via(method));
     };
     if !windows().iter().any(|w| w.h == h && eligible(w, &app)) {
-        return Err("CP-204".into());
+        return Ok(Outcome::new(PartiallyRestored, "Window disappeared").via(method));
     }
     used.1.push(h as usize);
-    if prefs.position && prefs.layout != "none" {
-        if let Some(l) = &item.layout {
-            if !position_on(h, l, &prefs.layout) {
-                return Ok(format!("CP-205 · {method}"));
-            }
-            return Ok(format!("Window positioned · {method}"));
+    if reused {
+        unsafe {
+            SetForegroundWindow(h);
         }
     }
-    if method == "Reused window" {
-        Ok(method.into())
-    } else {
-        Ok(format!("Window detected · {method}"))
+    if prefs.position && prefs.layout != "none" {
+        if let Some(l) = &item.layout {
+            return Ok(position_on(h, l, &prefs.layout, prefs.verify_ms, epoch).via(method));
+        }
     }
+    Ok(if reused {
+        Outcome::new(WindowReused, "Reused window")
+    } else {
+        Outcome::new(WindowDetected, "Window detected")
+    }
+    .via(method))
 }
 #[cfg(test)]
 mod tests {

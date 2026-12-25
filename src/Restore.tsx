@@ -18,6 +18,8 @@ import {
   set,
   get,
   useApp,
+  findRows,
+  loadRows,
   saveAction,
 } from "./store";
 import { Line } from "./Capture";
@@ -28,12 +30,24 @@ import {
   type Item,
   modes,
   matchesMode,
-  confirmed,
-  canRetry,
   toggle,
   differences,
 } from "./model";
 import { t } from "./locale";
+import {
+  startLedger,
+  update,
+  attempt,
+  success,
+  complete,
+  subset,
+  group,
+  retries,
+  diagnostic,
+  type Phase,
+  type Result,
+  type Ledger,
+} from "./restoration";
 export function DetailsDialog({ s }: { s: Save }) {
   const p = useApp((st) => st.lib!.projects.find((p) => p.id === s.project))!,
     d = s.details;
@@ -105,6 +119,30 @@ export function Compare({ s, versions }: { s: Save; versions: boolean }) {
     versions ? [] : lib.saves.filter((v) => v.id !== s.id && !v.deleted),
   );
   const [idx, choose] = useState(0);
+  const [q, search] = useState(""),
+    [offset, move] = useState(0),
+    [total, count] = useState(0);
+  useEffect(() => {
+    if (versions || !lib.capabilities) return;
+    let alive = true;
+    const timer = setTimeout(
+      () =>
+        run(async () => {
+          const ids = await findRows({ page: "Compare", query: q, omit: s.id });
+          const rows = await loadRows(ids.slice(offset, offset + 40));
+          if (alive) {
+            update(rows);
+            choose(0);
+            count(ids.length);
+          }
+        }),
+      180,
+    );
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [q, offset]);
   useEffect(() => {
     if (versions)
       void run(async () => update(await api<Save[]>("versions", { id: s.id })));
@@ -134,6 +172,29 @@ export function Compare({ s, versions }: { s: Save; versions: boolean }) {
   return (
     <Box title={versions ? "Versions" : "Compare"}>
       <h3>{s.details.name}</h3>
+      {!versions && lib.capabilities && (
+        <div className="row">
+          <input
+            type="search"
+            aria-label={t("Search")}
+            value={q}
+            onChange={(e) => {
+              move(0);
+              search(e.target.value);
+            }}
+          />
+          <button disabled={!offset} onClick={() => move(offset - 40)}>
+            {t("Back")}
+          </button>
+          {offset + choices.length}/{total}
+          <button
+            disabled={offset + 40 >= total}
+            onClick={() => move(offset + 40)}
+          >
+            {t("Next")}
+          </button>
+        </div>
+      )}
       {!other ? (
         <p>{t("Nothing to compare yet")}</p>
       ) : (
@@ -193,12 +254,13 @@ type Temporary = { item: Item; token: string };
 type Status = { ok: boolean; msg: string };
 export function RestoreDialog({ s }: { s: Save }) {
   const prefs = useApp((st) => st.lib!.prefs);
+  const [policy, duplicates] = useState("allow");
   const [mode, change] = useState(
       get().dialog === "selective" ? 1 : prefs.mode,
     ),
     [chosen, select] = useState<number[]>([]),
     [status, states] = useState<Status[]>([]),
-    [report, record] = useState<Record<number, Status>>({}),
+    [ledger, record] = useState(() => startLedger([])),
     [busy, wait] = useState(false),
     [mapping, map] = useState<{ index: number; apps: Item[] }>(),
     [review, show] = useState<Candidate>(),
@@ -206,6 +268,14 @@ export function RestoreDialog({ s }: { s: Save }) {
     [running, start] = useState(-1),
     [done, finish] = useState(false);
   const [git, compare] = useState<string | null>();
+  const live = useRef(ledger),
+    notified = useRef(false),
+    lock = useRef(false);
+  const report: Record<number, Status> = {};
+  for (const n of ledger.original) {
+    const v = ledger.history[n]?.at(-1);
+    if (v) report[n] = { ok: success(v), msg: v.msg };
+  }
   const stop = useRef(false);
   function pick(m: number, list = status) {
     change(m);
@@ -266,102 +336,220 @@ export function RestoreDialog({ s }: { s: Save }) {
   async function mutateRefresh() {
     await refresh();
     apply({});
-    record({});
+    live.current = startLedger([]);
+    record(live.current);
     modal("restore", await api<Save>("full", { id: s.id }));
   }
   function help(code: string) {
     go("Assistant");
     set({ topic: code });
   }
-  async function restore(indices: number[]) {
-    if (
-      (prefs.confirm ||
-        s.details.imported ||
-        indices.some(
-          (n) =>
-            s.items[n].kind === "tab" ||
-            ["terminal", "document"].includes(s.items[n].kind),
-        )) &&
-      !(await ask(
-        t("Open selected resources? Only continue if you trust them.") +
-          " (" +
-          indices.length +
-          ")",
-      ))
-    )
-      return;
-    stop.current = false;
-    wait(true);
-    finish(false);
-    record({});
-    let success = 0;
-    const id = crypto.randomUUID();
-    const codes: string[] = [];
-    const pending = new Set(indices.sort((a, b) => a - b));
-    while (pending.size && !stop.current) {
-      const index = [...pending][0],
-        kind = s.items[index].kind;
-      start(index);
-      const bridge = kind === "code" || kind === "tab";
-      const batch = bridge
-        ? [...pending].filter((n) => s.items[n].kind === kind)
-        : [index];
-      let state: Status;
+  function commit(next: Ledger) {
+    live.current = next;
+    record(next);
+  }
+  function publish() {
+    const result = live.current;
+    set({
+      report: {
+        id: s.id,
+        codes: result.original.map((n) => {
+          const v = result.history[n]?.at(-1);
+          return v?.code || v?.status || "Pending";
+        }),
+        details: diagnostic(s, result),
+      },
+    });
+    if (complete(result) && !notified.current) {
+      notified.current = true;
+      void run(() => mutate("restored", { id: s.id, updated: s.updated }));
+    }
+  }
+  const waiting = ledger.original.filter(
+    (n) => ledger.history[n]?.at(-1)?.status === "WaitingForCompanion",
+  );
+  useEffect(() => {
+    if (!done || !waiting.length) return;
+    let active = true,
+      inFlight = false;
+    const timer = window.setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const msg = bridge
-          ? (await api("send", {
-              id: s.id,
-              updated: s.updated,
+        const l = live.current;
+        for (const transfer of new Set(
+          waiting.map((n) => l.history[n]?.at(-1)?.transfer).filter(Boolean),
+        )) {
+          const res = await api<{
+            states: Phase[];
+            expires: number;
+            delivered: number;
+          }>("poll", { transfer });
+          if (!active || live.current.run !== l.run) return;
+          for (const n of waiting) {
+            const v = live.current.history[n]?.at(-1);
+            if (
+              !v ||
+              v.transfer !== transfer ||
+              v.status !== "WaitingForCompanion"
+            )
+              continue;
+            const status = res.states[v.slot!];
+            if (!status || status === "WaitingForCompanion") continue;
+            commit(
+              update(live.current, n, {
+                ...v,
+                status,
+                msg:
+                  status === "Failed" && res.expires <= Date.now()
+                    ? "Transfer expired"
+                    : status,
+                timestamp: Date.now(),
+                elapsed: Date.now() - v.timestamp,
+              }),
+            );
+          }
+        }
+        publish();
+      } catch {
+        if (active) set({ error: "Reconnect browser" });
+      } finally {
+        inFlight = false;
+      }
+    }, 1500);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [done, ledger]);
+  async function restore(indices: number[]) {
+    if (lock.current || !indices.length) return;
+    lock.current = true;
+    try {
+      if (
+        (prefs.confirm ||
+          s.details.imported ||
+          done ||
+          indices.some((n) =>
+            ["tab", "terminal", "document"].includes(s.items[n].kind),
+          )) &&
+        !(await ask(
+          t("Open selected resources? Only continue if you trust them.") +
+            " (" +
+            indices.length +
+            ")",
+        ))
+      )
+        return;
+      if (!done) commit(startLedger(indices));
+      stop.current = false;
+      wait(true);
+      finish(false);
+      const seen = new Set<string>();
+      const pending = new Set([...indices].sort((a, b) => a - b));
+      while (pending.size && !stop.current) {
+        const index = [...pending][0],
+          item = s.items[index],
+          kind = item.kind,
+          bridge = kind === "code" || kind === "tab";
+        start(index);
+        if (policy === "global" && kind === "tab" && seen.has(item.path)) {
+          commit(
+            update(
+              live.current,
+              index,
+              attempt(s, live.current, index, "Skipped", "Duplicate"),
+            ),
+          );
+          pending.delete(index);
+          continue;
+        }
+        const batch = bridge
+          ? [...pending].filter(
+              (n) =>
+                group(s.items[n]) === group(item) &&
+                !(
+                  kind === "tab" &&
+                  policy === "global" &&
+                  seen.has(s.items[n].path)
+                ),
+            )
+          : [index];
+        const base = { id: s.id, updated: s.updated };
+        try {
+          if (bridge) {
+            const transfer = await api<string>("send", {
+              ...base,
               indices: batch,
               kind,
+              policy,
               tokens: batch.map((n) => temp[n]?.token || ""),
-            }),
-            "Queued")
-          : await api<string>("restore", {
-              id: s.id,
-              index,
-              updated: s.updated,
-              run: id,
-              token: temp[index]?.token || "",
             });
-        state = { ok: confirmed(msg), msg };
-        if (state.ok) success += batch.length;
-      } catch (e) {
-        state = { ok: false, msg: typeof e === "string" ? e : "Failed" };
+            if (policy === "global" && kind === "tab")
+              batch.forEach((n) => seen.add(s.items[n].path));
+            batch.forEach((n, slot) =>
+              commit(
+                update(live.current, n, {
+                  ...attempt(
+                    s,
+                    live.current,
+                    n,
+                    "WaitingForCompanion",
+                    "Queued",
+                  ),
+                  transfer,
+                  slot,
+                }),
+              ),
+            );
+          } else {
+            const result = await api<Result>("restore", {
+              ...base,
+              index,
+              run: live.current.run,
+              token: temp[index]?.token || "",
+              attempt: attempt(s, live.current, index, "Pending").attempt,
+            });
+            commit(update(live.current, index, result));
+          }
+        } catch (e) {
+          for (const n of batch)
+            commit(
+              update(
+                live.current,
+                n,
+                attempt(
+                  s,
+                  live.current,
+                  n,
+                  "Failed",
+                  typeof e === "string" ? e : "Failed",
+                ),
+              ),
+            );
+        }
+        for (const n of batch) pending.delete(n);
+        if (pending.size && !stop.current)
+          await new Promise((resolve) => setTimeout(resolve, prefs.delay));
       }
-      codes.push(
-        state.msg.match(/^CP-\d{3}/)?.[0] ??
-          (state.ok
-            ? "Confirmed"
-            : state.msg === "Cancelled"
-              ? "Cancelled"
-              : canRetry(state.msg)
-                ? "Failed"
-                : "Requested"),
-      );
-      for (const n of batch) pending.delete(n);
-      record((prev) => ({
-        ...prev,
-        ...Object.fromEntries(batch.map((n) => [n, state])),
-      }));
-      if (pending.size) await new Promise((r) => setTimeout(r, prefs.delay));
+      for (const n of pending)
+        commit(
+          update(live.current, n, attempt(s, live.current, n, "Cancelled")),
+        );
+      publish();
+      finish(true);
+    } finally {
+      start(-1);
+      wait(false);
+      lock.current = false;
     }
-    record((prev) => ({
-      ...prev,
-      ...Object.fromEntries(
-        [...pending].map((n) => [n, { ok: false, msg: "Cancelled" }]),
-      ),
-    }));
-    wait(false);
-    finish(true);
-    start(-1);
-    set({ report: { id: s.id, codes } });
-    if (success === indices.length && success > 0)
-      await mutate("restored", { id: s.id });
   }
-  const retry = Object.keys(report)
-    .map(Number)
-    .filter((n) => !report[n].ok && canRetry(report[n].msg));
+  async function cancelTransfers() {
+    for (const transfer of new Set(
+      waiting.map((n) => ledger.history[n]?.at(-1)?.transfer),
+    ))
+      if (transfer) await api("cancelTransfer", { transfer });
+  }
   return (
     <Box title="Restore preview" locked={busy}>
       <h3>{s.details.name}</h3>
@@ -390,6 +578,14 @@ export function RestoreDialog({ s }: { s: Save }) {
       )}
       {!done && !busy && (
         <>
+          {s.items.some((i) => i.kind === "tab") && (
+            <Choice
+              label="Duplicate tabs"
+              value={policy}
+              change={duplicates}
+              items={["allow", "window", "profile", "global"]}
+            />
+          )}
           <Choice
             label="Mode"
             value={String(mode)}
@@ -479,7 +675,12 @@ export function RestoreDialog({ s }: { s: Save }) {
         </section>
       )}
       {busy && (
-        <progress max={chosen.length} value={Object.keys(report).length} />
+        <progress
+          max={chosen.length}
+          value={
+            ledger.original.filter((n) => ledger.history[n]?.length).length
+          }
+        />
       )}
       {done && (
         <>
@@ -522,6 +723,20 @@ export function RestoreDialog({ s }: { s: Save }) {
                   ? t("Launch requested")
                   : state.msg.split(" · ").map(t).join(" · ")}
               </small>
+              {done && (
+                <details className="attempts">
+                  <summary>
+                    {t("Attempts")} · {ledger.history[n]?.at(-1)?.attempt}
+                  </summary>
+                  {ledger.history[n]?.map((a, i) => (
+                    <p key={i}>
+                      {a.attempt} · {time(a.timestamp)} · {t(a.msg)} {a.method}{" "}
+                      {a.nativeError} · {a.elapsed} ms {a.code}{" "}
+                      {a.actions?.map(t).join(" · ")}
+                    </p>
+                  ))}
+                </details>
+              )}
               {!busy &&
                 !done &&
                 !state.ok &&
@@ -566,10 +781,18 @@ export function RestoreDialog({ s }: { s: Save }) {
           </button>
         ) : done ? (
           <>
-            {retry.length > 0 && (
-              <button onClick={() => run(() => restore(retry))}>
-                <RotateCw />
-                {t("Retry")}
+            {retries.map((op) => {
+              const ids = subset(ledger, op);
+              return ids.length ? (
+                <button key={op} onClick={() => run(() => restore(ids))}>
+                  <RotateCw />
+                  {t(op)} · {ids.length}
+                </button>
+              ) : null;
+            })}
+            {waiting.length > 0 && (
+              <button onClick={() => run(cancelTransfers)}>
+                {t("Cancel transfers")}
               </button>
             )}
             <button className="primary" onClick={() => modal()}>

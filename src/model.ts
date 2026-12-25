@@ -16,6 +16,19 @@ export const modes = [
   "Documents and folders",
 ];
 export interface Item {
+  layout?: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    mw: number;
+    mh: number;
+    monitor: string;
+    state: number;
+    dpi: number;
+  } | null;
+  column?: number;
+  scroll?: number;
   browser?: string;
   profile?: string;
   privacy?: string;
@@ -31,6 +44,7 @@ export interface Item {
   pinned: boolean;
 }
 export interface Project {
+  refs?: string[];
   scope?: string;
   roots?: string[];
   apps?: string[];
@@ -79,6 +93,14 @@ export interface Save {
   items: Item[];
 }
 export interface Prefs {
+  verifyMs?: number;
+  aiWait?: number;
+  performance?: boolean;
+  opacity?: number;
+  blur?: number;
+  zoom?: number;
+  material?: boolean;
+  assistantKey?: string;
   allow?: string[];
   privacy?: boolean;
   timeout?: number;
@@ -117,6 +139,16 @@ export interface Prefs {
   approved: boolean;
 }
 export interface Library {
+  capabilities?: {
+    os: string;
+    arch: string;
+    session: string;
+    position: boolean;
+    shots: boolean;
+    startup: boolean;
+    terminal: boolean;
+    protection: string;
+  };
   total?: number;
   occupied?: [string, number][];
   prefs: Prefs;
@@ -125,7 +157,9 @@ export interface Library {
   events: { target: string; time: number; action: string }[];
   bytes: number;
 }
+export const defaultScope = "project";
 export const blankProject: Project = {
+  scope: defaultScope,
   id: "",
   name: "",
   description: "",
@@ -185,14 +219,76 @@ export function toggle<T>(a: T[], v: T) {
   return a.includes(v) ? a.filter((x) => x !== v) : [...a, v];
 }
 export function differences(a: Save, b: Save) {
-  const ids = (s: Save) =>
-    s.items.map((i) => i.kind + " · " + (i.path || i.name));
-  const diff = (x: string[], y: string[]) => x.filter((k) => !y.includes(k));
+  function same(a: Item, b: Item) {
+    if (
+      [
+        "kind",
+        "path",
+        "name",
+        "key",
+        "browser",
+        "profile",
+        "window",
+        "group",
+        "pinned",
+        "line",
+        "column",
+        "active",
+        "scroll",
+      ].some((k) => (a[k as keyof Item] ?? "") !== (b[k as keyof Item] ?? ""))
+    )
+      return false;
+    const x = a.layout,
+      y = b.layout;
+    if (!x || !y) return !x && !y;
+    return (
+      x.monitor === y.monitor &&
+      x.state === y.state &&
+      (["x", "y", "w", "h", "mw", "mh", "dpi"] as const).every(
+        (k) => Math.abs(x[k] - y[k]) <= 3,
+      )
+    );
+  }
+  const ids = (s: Save) => s.items;
+  const diff = (x: Item[], y: Item[]) => {
+    const left = [...y];
+    return x
+      .filter((i) => {
+        const idx = left.findIndex((other) => same(i, other));
+        if (idx < 0) return true;
+        left.splice(idx, 1);
+        return false;
+      })
+      .map((i) => {
+        const l = i.layout;
+        return [
+          i.kind,
+          i.path || i.name,
+          i.browser,
+          i.profile,
+          i.kind === "tab" && i.browser
+            ? [i.window, i.group, i.pinned ? "PIN" : ""].join(" ")
+            : "",
+          l && [l.monitor, l.x, l.y, l.w, l.h, l.state, l.dpi].join(" / "),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      });
+  };
   return {
     added: diff(ids(b), ids(a)),
     removed: diff(ids(a), ids(b)),
     changed: (
-      ["task", "next", "notes", "blockers", "git", "description"] as const
+      [
+        "name",
+        "tags",
+        "task",
+        "next",
+        "notes",
+        "blockers",
+        "git",
+        "description",
+      ] as const
     ).filter((k) => a.details[k] !== b.details[k]),
   };
 }
@@ -219,11 +315,15 @@ export function direction(lang: string) {
 }
 
 export const scopes = ["project", "workspace", "applications", "custom"];
-export function selection(items: Item[], owned: number[], mode: string) {
+export function selection(
+  items: Item[],
+  owned: number[],
+  mode: string,
+  custom: number[] = [],
+) {
   return items.flatMap((item, n) =>
     mode === "workspace" ||
-    (mode !== "custom" &&
-      owned.includes(n) &&
+    ((mode === "custom" ? custom : owned).includes(n) &&
       (mode !== "applications" || item.kind === "app"))
       ? [n]
       : [],

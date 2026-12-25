@@ -1,0 +1,1 @@
+{"bundle":{"targets":["deb","rpm","appimage"],"icon":["icons/icon.png"],"linux":{"deb":{"depends":["libwebkit2gtk-4.1-0","libsecret-1-0","libayatana-appindicator3-1","libx11-6"]},"rpm":{"depends":["webkit2gtk4.1","libsecret","libX11"]}}}}

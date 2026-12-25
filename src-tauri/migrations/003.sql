@@ -1,0 +1,2 @@
+CREATE TABLE search_data(owner TEXT PRIMARY KEY REFERENCES saves(id) ON DELETE CASCADE,data BLOB NOT NULL);
+PRAGMA user_version=3;

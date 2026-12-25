@@ -536,6 +536,7 @@ Object.assign(strings, {
   ],
 });
 export const english: Record<string, string> = {
+  system: "System",
   "Scope help":
     "Roots include VS Code files. Custom selection requires a manual save. Entire workspace includes every allowed category.",
   roots: "Additional folders, one per line",
@@ -629,3 +630,200 @@ Object.assign(strings, {
     "بعض الطلبات غير مؤكدة. راجع الإضافات وشريط النظام قبل إعادة المحاولة. افتح المساعد لشرح أخطاء ويندوز.",
   ],
 });
+
+Object.assign(strings, {
+  "Capture scope": ["Périmètre de capture", "نطاق الالتقاط"],
+  refs: [
+    "Références approuvées (une par ligne)",
+    "المراجع المعتمدة، مرجع لكل سطر",
+  ],
+  "Select at least one resource": [
+    "Sélectionnez au moins une ressource. Ajoutez un fichier ou un dossier si nécessaire.",
+    "اختر موردًا واحدًا على الأقل. يمكنك إضافة ملف أو مجلد.",
+  ],
+  "Configure scope": [
+    "Associez un dossier, une application ou une référence au projet avant de planifier les sauvegardes.",
+    "اربط مجلدًا أو تطبيقًا أو مرجعًا بالمشروع قبل جدولة الحفظ.",
+  ],
+  Active: ["Actif", "نشط"],
+  Paused: ["En pause", "متوقف مؤقتًا"],
+  attempt: ["Dernière tentative", "آخر محاولة"],
+  success: ["Dernière réussite", "آخر نجاح"],
+  changed: ["Dernière modification", "آخر تغيير"],
+  scheduleNext: ["Prochaine sauvegarde", "الحفظ التالي"],
+  "Duplicate tabs": ["Onglets en double", "علامات التبويب المكرّرة"],
+  allow: ["Autoriser", "السماح بالتكرار"],
+  window: ["Éviter dans la même fenêtre", "تجنّب التكرار في النافذة"],
+  profile: ["Éviter dans le même profil", "تجنّب التكرار في الملف الشخصي"],
+  global: ["Éviter dans la sélection entière", "تجنّب التكرار في كل المجموعة"],
+  "Retry failed": ["Réessayer les échecs", "إعادة محاولة الفاشلة"],
+  "Resume cancelled": ["Reprendre les annulations", "متابعة الملغاة"],
+  "Retry unconfirmed": [
+    "Réessayer sans confirmation de résultat",
+    "إعادة محاولة غير المؤكدة",
+  ],
+  "Restore remaining": ["Restaurer le reste", "استعادة الباقي"],
+  "Cancel transfers": ["Annuler les transferts", "إلغاء عمليات النقل"],
+  "Waiting for companion": ["En attente du compagnon", "بانتظار الإضافة"],
+  "Transfer available": ["Transfert disponible", "النقل متاح"],
+  "Transfer expires in": ["Expiration dans", "ينتهي النقل خلال"],
+  "Requires setup": ["Configuration requise", "يتطلب الإعداد"],
+  Connected: ["Connecté", "متصل"],
+  Unknown: ["Inconnu", "غير معروف"],
+  "Recent checkpoints": ["Points récents", "نقاط الحفظ الأخيرة"],
+  "Glass Light": ["Verre clair", "زجاجي فاتح"],
+  "Glass Dark": ["Verre sombre", "زجاجي داكن"],
+  "Solid Dark": ["Opaque sombre", "معتم داكن"],
+  "Solid Light": ["Opaque clair", "معتم فاتح"],
+  Transparency: ["Transparence", "الشفافية"],
+  opacity: ["Opacité (%)", "التعتيم (%)"],
+  blur: ["Flou (px)", "التمويه"],
+  zoom: ["Taille du texte (%)", "حجم النص (%)"],
+  verifyMs: [
+    "Vérification de position (ms)",
+    "مهلة التحقق من الموضع (مللي ثانية)",
+  ],
+  "Layout unavailable": [
+    "Positionnement indisponible. Vérifiez les autorisations système.",
+    "تغيير موضع النوافذ غير متاح. راجع أذونات النظام.",
+  ],
+  "Discover local models": [
+    "Détecter les modèles locaux",
+    "اكتشاف النماذج المحلية",
+  ],
+  "Assistant shortcut": ["Raccourci de l’assistant", "اختصار المساعد"],
+  "First response seconds": [
+    "Première réponse (30 à 300 s)",
+    "انتظار أول رد (30 إلى 300 ثانية)",
+  ],
+  "First response timeout": [
+    "Aucune réponse. Vérifiez le modèle et le délai initial.",
+    "لم يصل رد. راجع النموذج ومهلة الانتظار.",
+  ],
+  "Stream timeout": [
+    "Flux interrompu. Vérifiez la connexion.",
+    "انقطع الرد. تحقق من الاتصال.",
+  ],
+  "Documentation search": ["Recherche documentaire", "بحث في الدليل"],
+  "New conversation": ["Nouvelle conversation", "محادثة جديدة"],
+  "Not tested": ["Non testé", "لم يُختبر"],
+  "Share context": ["Inclure les échanges précédents", "تضمين الرسائل السابقة"],
+  "Previous turns": ["Échanges précédents", "عدد الرسائل السابقة"],
+  "Review required": ["Validation obligatoire", "المراجعة مطلوبة"],
+  "Remove checkpoints": [
+    "Effacer tous les points, versions et éléments supprimés",
+    "مسح كل نقاط الحفظ والإصدارات والمحذوفات",
+  ],
+  "Remove projects": [
+    "Effacer les projets et leurs points",
+    "حذف المشاريع وكل نقاطها",
+  ],
+  "Remove settings": ["Réinitialiser les préférences", "إعادة ضبط الإعدادات"],
+  "Remove history": [
+    "Effacer les conversations locales",
+    "مسح المحادثات المحلية",
+  ],
+  "Remove credentials": ["Effacer la clé API", "حذف مفتاح API"],
+  "Remove backups": [
+    "Supprimer les sauvegardes planifiées",
+    "حذف النسخ الاحتياطية المجدولة",
+  ],
+  "Remove registrations": [
+    "Désinscrire les compagnons et effacer les transferts",
+    "إزالة تسجيل الإضافات وطلبات النقل",
+  ],
+  "Remove all": [
+    "Réinitialiser toute l’application",
+    "إعادة ضبط التطبيق بالكامل",
+  ],
+  Pending: ["En attente", "قيد الانتظار"],
+  WaitingForCompanion: ["En attente du compagnon", "بانتظار الإضافة"],
+  LaunchRequested: ["Lancement demandé", "طُلِب التشغيل"],
+  ProcessStarted: ["Processus démarré", "بدأت العملية"],
+  PositionConfirmed: ["Position confirmée", "تأكد الموضع"],
+  PositionApproximate: ["Position approximative", "موضع تقريبي"],
+  WindowDetected: ["Fenêtre détectée", "اكتُشفت نافذة"],
+  WindowReused: ["Fenêtre réutilisée", "استُخدمت نافذة موجودة"],
+  PartiallyRestored: ["Restauration partielle", "استعادة جزئية"],
+  Confirmed: ["Confirmé", "مؤكّد"],
+  Skipped: ["Ignoré", "تخطّي"],
+  Unsupported: ["Non pris en charge", "غير مدعوم"],
+});
+Object.assign(english, {
+  "Remove checkpoints": "Delete all checkpoints, versions and trash",
+  "Remove projects": "Delete projects and their checkpoints",
+  "Remove settings": "Remove settings",
+  "Remove history": "Remove history",
+  "Remove credentials": "Remove credentials",
+  "Remove backups": "Delete scheduled backups",
+  "Remove registrations": "Remove companion registrations and transfers",
+  "Remove all": "Reset the entire application",
+  WaitingForCompanion: "Waiting For Companion",
+  LaunchRequested: "Launch Requested",
+  ProcessStarted: "Process Started",
+  PositionConfirmed: "Position Confirmed",
+  PositionApproximate: "Position Approximate",
+  WindowDetected: "Window Detected",
+  WindowReused: "Window Reused",
+  PartiallyRestored: "Partially Restored",
+  refs: "Approved references, one per line",
+  attempt: "Last attempt",
+  success: "Last success",
+  changed: "Last change",
+  scheduleNext: "Next scheduled save",
+  verifyMs: "Placement verification (ms)",
+  blur: "Blur (px)",
+  opacity: "Opacity (%)",
+  zoom: "Text size (%)",
+  window: "Avoid within a window",
+  profile: "Avoid within a profile",
+  global: "Avoid across this selection",
+  allow: "Allow duplicates",
+  "Configure scope":
+    "Link a folder, an application or a reference before scheduling saves.",
+  "First response seconds": "First response timeout (30–300 seconds)",
+});
+
+english["Scope help"] =
+  "Project includes associated apps, domains and directories. Custom also includes approved references. Workspace includes all permitted categories.";
+strings["Scope help"] = [
+  "Le projet inclut les applications, domaines et dossiers associés. Le mode personnalisé ajoute les références approuvées.",
+  "يشمل المشروع التطبيقات والنطاقات والمجلدات المرتبطة به. يضيف النطاق المخصص المراجع المعتمدة.",
+];
+strings["Remember references"] = [
+  "Mémoriser les références sélectionnées",
+  "تذكّر المراجع المحددة",
+];
+strings["Stale result"] = ["Résultat périmé", "نتيجة قديمة"];
+
+strings["Performance mode"] = ["Mode performance", "وضع الأداء"];
+strings["Remove checkpoints"] = [
+  "Effacer points, versions, corbeille et transferts",
+  "مسح نقاط الحفظ وإصداراتها والمحذوفات وطلبات النقل",
+];
+english["Remove checkpoints"] =
+  "Delete checkpoints, versions, trash and companion transfers";
+strings["Attempts"] = ["Tentatives", "المحاولات"];
+strings["Approximate position"] = ["Position approximative", "موضع تقريبي"];
+strings["Application controls layout"] = [
+  "Disposition gérée par l’application",
+  "التطبيق يتحكم في التخطيط",
+];
+strings["Application constrained dimensions"] = [
+  "Dimensions limitées par l’application",
+  "التطبيق يقيّد الأبعاد",
+];
+strings["Window disappeared"] = ["Fenêtre disparue", "اختفت النافذة"];
+strings["Window positioned"] = ["Fenêtre positionnée", "تم ضبط موضع النافذة"];
+strings["No matching resources"] = [
+  "Aucune ressource associée. Modifiez le périmètre du projet.",
+  "لا توجد موارد مطابقة. عدّل نطاق المشروع.",
+];
+
+english["Attach report"] = "Attach reviewed diagnostics";
+english["Configure scope"] =
+  "Link an enabled app, directory, domain or reference. Check category exclusions.";
+strings["Attach report"] = [
+  "Joindre le diagnostic vérifié",
+  "إرفاق التشخيص بعد المراجعة",
+];

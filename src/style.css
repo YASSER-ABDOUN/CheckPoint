@@ -342,6 +342,7 @@ nav button span,
   margin-inline: 0;
 }
 .symbol {
+  color: var(--project);
   background: color-mix(in srgb, currentColor 13%, transparent);
   display: inline-grid !important;
   place-items: center;

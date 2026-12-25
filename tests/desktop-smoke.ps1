@@ -39,6 +39,13 @@ try {
             $null = Find-CheckpointControl $child.Id 'Continue working'
             $timer.Stop()
             if (!(Test-Path (Join-Path $profileDir 'app.checkpoint.local\checkpoint.sqlite'))) { throw 'Fixture database missing' }
+            $child.Refresh()
+            $startCpu = $child.TotalProcessorTime.TotalMilliseconds
+            $idleTime = [Diagnostics.Stopwatch]::StartNew()
+            Start-Sleep -Milliseconds 4000
+            $child.Refresh()
+            $cpu = 100 * ($child.TotalProcessorTime.TotalMilliseconds - $startCpu) / $idleTime.ElapsedMilliseconds
+            Write-Output ("Native host idle working set {0:N1} MiB, CPU {1:N2}% of one core (four-second sample, excludes WebView2 children)" -f ($child.WorkingSet64 / 1MB),$cpu)
             Write-Output "Round $round reached Home in $($timer.ElapsedMilliseconds) ms including UI Automation and test polling"
         } finally {
             $child.Refresh()

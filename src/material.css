@@ -1,0 +1,709 @@
+/* Structural materials use solid defaults. Only the window's broad panes and
+   transient overlays sample the backdrop. Rows and fields tint their parent. */
+:root {
+  --radius: 16px;
+  --edge: color-mix(in srgb, var(--text) 11%, transparent);
+  --glint: #ffffff17;
+  --depth: 0 10px 34px #0000000b, 0 2px 4px #00000008;
+  --float-depth: 0 18px 58px #00112833, 0 4px 12px #00112814;
+  --wallpaper: none;
+  --sheen: none;
+  --frost: none;
+  --surface: var(--panel);
+  --rail: var(--side);
+  --toolbar: var(--panel);
+  --float: var(--panel);
+  --strip: var(--side);
+  --tile: var(--side);
+  --well: var(--side);
+  --control: var(--panel);
+  --rim: transparent;
+  --bg: #101619;
+  --panel: #1d262a;
+  --side: #172024;
+  --line: #344044;
+  --hover: #273337;
+  --text: #f2f7f7;
+  --muted: #acbdc1;
+  --tint: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+:root[data-theme="light"] {
+  --bg: #e9efee;
+  --side: #f5f9f8;
+  --panel: #fff;
+  --line: #d7e1df;
+  --hover: #e9f1f0;
+  --text: #172727;
+  --muted: #4c6363;
+  --glint: #ffffffd6;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    --bg: #e9efee;
+    --side: #f5f9f8;
+    --panel: #fff;
+    --line: #d7e1df;
+    --hover: #e9f1f0;
+    --text: #172727;
+    --muted: #4c6363;
+    --glint: #ffffffd6;
+  }
+}
+
+@supports (backdrop-filter: blur(1px)) and (color: light-dark(white, black)) {
+  @media not (prefers-reduced-transparency: reduce) {
+    @media (forced-colors: none) {
+      :root[data-material="glass"] {
+        --mist: light-dark(#edfaff66, #00122832);
+        --wallpaper:
+          linear-gradient(var(--mist), var(--mist)), url("./assets/tide.svg");
+        --bg: light-dark(#d8edf4, #0d1c30);
+        --panel: light-dark(#f8fcff, #0d1c30);
+        --side: light-dark(#eaf6ff, #061427);
+        --text: light-dark(#0c253c, #f6fbff);
+        --muted: light-dark(#253e54, #d0e1ef);
+        --accent: light-dark(
+          color-mix(in srgb, var(--choice) 26%, #002431),
+          color-mix(in srgb, var(--choice) 39%, #dbfffc)
+        );
+        --button: color-mix(in srgb, var(--choice) 65%, #003634);
+        --tint: color-mix(in srgb, var(--choice) 21%, transparent);
+        --good: light-dark(#004c3f, #90f7ce);
+        --warn: light-dark(#784308, #ffda8a);
+        --bad: light-dark(#97203d, #ffb6bc);
+        --hover: light-dark(#faffff9c, #e0f7ff1c);
+        --line: light-dark(#17396029, #d2ecff2b);
+        --edge: light-dark(#ffffffa8, #d2ecff35);
+        --rim: light-dark(#24557614, #dbf5ff19);
+        --glint: light-dark(white, #ffffff2e);
+        --depth: 0 8px 22px #02183114, 0 2px 5px #00142d0d;
+        --sheen: linear-gradient(
+          122deg,
+          light-dark(#ffffff77, #edfbff1d),
+          transparent 30%,
+          transparent 72%,
+          light-dark(#ffffff33, #d2f7ff0e)
+        );
+        --frost: blur(var(--blur)) saturate(120%);
+        --veil: blur(min(4px, var(--blur)));
+        --density: max(
+          calc(var(--opacity) - 24%),
+          calc(2.5 * var(--opacity) - 150%)
+        );
+        --surface: color-mix(in srgb, var(--panel) var(--density), transparent);
+        --rail: color-mix(
+          in srgb,
+          var(--side) calc(1.1 * var(--density) - 10%),
+          transparent
+        );
+        --toolbar: color-mix(
+          in srgb,
+          var(--panel) calc(1.15 * var(--density) - 15%),
+          transparent
+        );
+        --float: color-mix(
+          in srgb,
+          var(--panel) max(var(--overlay-min), var(--density)),
+          transparent
+        );
+        --strip: light-dark(#f4faffc9, #0a1d32b8);
+        --tile: light-dark(#ffffff61, #ceddff0c);
+        --well: light-dark(#ffffff78, #0714275c);
+        --control: light-dark(#ffffff87, #e1f3ff12);
+      }
+    }
+  }
+}
+
+[hidden] {
+  display: none !important;
+}
+#root {
+  gap: 12px;
+  padding: 12px;
+  background-color: var(--bg);
+  background-image: var(--wallpaper);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+}
+#root main {
+  background: none;
+  gap: 12px;
+}
+#root aside,
+#root main > header,
+.collection,
+.workbench > .inspector,
+.settings > nav,
+.settings > section,
+.content:not(:has(> .settings, > .workbench)),
+#root > .welcome,
+.helpdesk,
+dialog[open],
+.assistantToggle,
+.toast,
+.projectMenu,
+.popover {
+  border-radius: var(--radius);
+  border: 1px solid var(--edge);
+  background: var(--surface) var(--sheen);
+  backdrop-filter: var(--frost);
+  box-shadow:
+    inset 0 1px var(--glint),
+    inset 1px 0 var(--rim),
+    var(--depth);
+}
+#root aside,
+.settings > nav {
+  background-color: var(--rail);
+}
+#root aside {
+  padding-inline: 10px;
+}
+#root main > header {
+  background-color: var(--toolbar);
+  padding-inline: 16px;
+  min-height: 58px;
+  gap: 10px;
+}
+#root .content {
+  max-width: 2000px;
+  margin-inline: auto;
+}
+#root .content:not(:has(> .settings, > .workbench)) {
+  min-height: 100%;
+  padding-bottom: 80px;
+}
+#root .content:has(> .settings) {
+  padding: 0 0 76px;
+}
+#root .settings {
+  gap: 12px;
+  grid-template-columns: clamp(155px, 16vw, 210px) minmax(0, 1fr);
+}
+.settings > nav {
+  padding: 10px;
+}
+#root .settings > section {
+  padding: 20px;
+}
+#root .workbench {
+  gap: 12px;
+}
+#root .collection {
+  padding: 20px 20px 72px;
+  gap: 14px;
+}
+#root .collection > div:first-child h2 {
+  font-size: 1.38rem;
+  letter-spacing: -0.025em;
+}
+#root button,
+#root input,
+#root select,
+#root textarea {
+  border-radius: 9px;
+}
+#root :is(.surface, .actions button, .bookmarks button, kbd) {
+  background: var(--control);
+  border: 1px solid var(--line);
+  box-shadow:
+    inset 0 1px var(--rim),
+    0 1px 3px #0018310a;
+}
+#root :is(.surface, .bookmarks button):hover,
+#root .slot:hover {
+  background-color: var(--hover);
+  border-color: var(--accent);
+}
+#root .bookmarks button {
+  padding-block: 3px;
+  padding-inline: 4px 12px;
+}
+#root button.primary {
+  font-weight: 600;
+  background-image: linear-gradient(#ffffff14, transparent 80%);
+  box-shadow:
+    inset 0 1px #ffffff4a,
+    inset 0 0 0 1px #fff2,
+    0 3px 7px #001e1a24;
+}
+#root
+  :is(
+    .sidebarSearch,
+    .search,
+    select,
+    textarea,
+    input:not([type="checkbox"], [type="radio"], [type="range"], #search)
+  ) {
+  background: var(--well);
+  border: 1px solid var(--line);
+  box-shadow:
+    inset 0 1px 3px #001b3512,
+    0 1px var(--rim);
+}
+#root .search {
+  border-radius: 10px;
+}
+#root .search:focus-within {
+  border-color: var(--accent);
+}
+#root ::placeholder {
+  opacity: 1;
+  color: var(--muted);
+}
+#root option {
+  color: var(--text);
+  background-color: var(--panel);
+}
+#root
+  :is(.panel:not(:where(.settings > section)), .empty, .slot, .tiles .entry) {
+  background: var(--tile);
+  border-radius: 12px;
+  border-color: var(--line);
+  box-shadow: inset 0 1px var(--rim);
+}
+#root :is(.empty, .slot) {
+  border-color: color-mix(in srgb, var(--muted) 42%, transparent);
+}
+#root .panel.highlight {
+  background-color: var(--tint);
+}
+#root .entry {
+  padding: 10px 9px;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  min-height: 64px;
+}
+#root .entry:not(.selected):hover {
+  background-color: var(--hover);
+  border-color: var(--line);
+}
+#root .rows {
+  border: 0;
+  display: grid;
+  gap: 3px;
+}
+#root .entryTitle b {
+  font-size: 1rem;
+  font-weight: 600;
+}
+#root .entryTitle small {
+  color: var(--muted);
+}
+#root .tiles .entry {
+  padding: 13px;
+}
+.tiles .menu {
+  margin-inline-start: auto;
+}
+#root .entry:has(.popover) {
+  z-index: 3;
+}
+#root
+  :is(
+    button.active,
+    .entry.selected,
+    .tiles .entry.selected,
+    .question,
+    .soft
+  ) {
+  background: var(--tint) var(--sheen);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  box-shadow:
+    inset 0 1px var(--rim),
+    inset 0 0 0 1px var(--line);
+}
+#root :is(.entry.selected, .tiles .entry.selected) {
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 7px;
+}
+#root .homeLabel {
+  font-size: 0.89rem;
+  color: var(--muted);
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+#root .homeLabel button {
+  font-size: inherit;
+  color: var(--accent);
+}
+#root .inspectBody {
+  gap: 17px;
+  padding-bottom: 82px;
+}
+#root .inspector {
+  overflow: hidden;
+}
+#root .inspectBody h2 {
+  font-size: 1.42rem;
+  line-height: 1.18;
+}
+#root .symbol {
+  color: color-mix(in srgb, var(--project) 68%, var(--text));
+}
+#root :not(nav) > button > .symbol,
+#root h2 > .symbol {
+  box-shadow:
+    inset 0 1px var(--rim),
+    inset 0 0 0 1px var(--line);
+  border-radius: 8px;
+}
+#root aside button.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+#root aside .brand {
+  margin-bottom: 7px;
+}
+#root aside .label {
+  letter-spacing: 0.06em;
+}
+[dir="rtl"] #root * {
+  letter-spacing: normal;
+}
+#root .compact .entry,
+.compact #root .entry {
+  min-height: 46px;
+  padding: 4px 6px;
+}
+#root .unknown {
+  color: var(--muted);
+  font-size: 11px;
+}
+#root
+  :is(
+    dialog[open],
+    .helpdesk,
+    .toast,
+    .popover,
+    .projectMenu,
+    .assistantToggle
+  ) {
+  background-color: var(--float);
+  box-shadow:
+    inset 0 1px var(--glint),
+    inset 1px 0 var(--rim),
+    var(--float-depth);
+}
+#root :is(.popover, .projectMenu, .toast) {
+  border-radius: 12px;
+  background-color: color-mix(in srgb, var(--float) 12%, var(--panel));
+}
+#root .popover {
+  padding: 6px;
+  z-index: 5;
+}
+#root .popover button:last-child {
+  color: var(--bad);
+}
+#root dialog::backdrop {
+  background: #05132666;
+  backdrop-filter: var(--veil, none);
+}
+#root :is(.head, .foot) {
+  background: color-mix(in srgb, var(--strip) 32%, var(--panel)) var(--sheen);
+  backdrop-filter: var(--frost);
+}
+#root .badge {
+  padding-inline: 7px;
+  border-radius: 5px;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+#root .assistantToggle {
+  position: fixed;
+  z-index: 18;
+  inset-inline-end: max(22px, env(safe-area-inset-right));
+  bottom: max(22px, env(safe-area-inset-bottom));
+  width: 48px;
+  height: 48px;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+}
+#root .assistantToggle svg {
+  width: 26px;
+  height: 26px;
+}
+#root .assistantToggle.busy::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  background: var(--good);
+  border-radius: 50%;
+  position: absolute;
+  top: 3px;
+  inset-inline-end: 2px;
+}
+#root .helpdesk {
+  position: fixed;
+  z-index: 19;
+  inset-inline-end: 22px;
+  bottom: 82px;
+  width: min(414px, calc(100vw - 44px));
+  height: min(608px, calc(100dvh - 100px));
+  min-height: 0;
+  overflow: hidden;
+  gap: 0;
+  padding: 0;
+  transform-origin: bottom;
+}
+#root .helpdesk.expanded {
+  width: min(760px, calc(100vw - 44px));
+  height: calc(100dvh - 100px);
+}
+#root .conversation {
+  overscroll-behavior: contain;
+  padding: 14px;
+  gap: 12px;
+}
+#root .conversation > * {
+  flex-shrink: 0;
+}
+#root .chatHeader,
+.composer {
+  padding: 10px 13px;
+  background: var(--tile);
+  gap: 6px;
+}
+#root .chatHeader {
+  border-bottom: 1px solid var(--edge);
+}
+.chatHeader button,
+.composer button {
+  padding: 6px;
+}
+.composer {
+  border-top: 1px solid var(--edge);
+}
+.composer textarea {
+  resize: none;
+  min-height: 55px;
+  max-height: 90px;
+  width: 100%;
+  font: inherit;
+}
+#root .question {
+  align-self: flex-end;
+  max-width: 93%;
+  border-radius: 12px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+#root .response {
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+/* Keep native inputs in forced-color mode, including their checked marks. */
+@media (forced-colors: none) {
+  #root input[type="checkbox"] {
+    appearance: none;
+    border: 1px solid color-mix(in srgb, var(--muted) 60%, transparent);
+    background: var(--well);
+    border-radius: 5px;
+    box-shadow: inset 0 1px var(--rim);
+    display: grid;
+    place-items: center;
+    padding: 0;
+  }
+  #root input[type="checkbox"]:checked {
+    background: var(--button);
+    border-color: var(--accent);
+  }
+  #root input[type="checkbox"]:checked::after {
+    content: "";
+    width: 5px;
+    height: 9px;
+    border: solid white;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+}
+.themePicker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 8px;
+}
+.themePicker legend {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.themePicker label {
+  background: var(--tile);
+  display: grid;
+  gap: 7px;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 7px;
+}
+.themePicker label:hover {
+  background-color: var(--hover);
+}
+.themePicker label:has(:checked) {
+  border-color: var(--accent);
+  background-color: var(--tint);
+}
+.themePicker .row input {
+  cursor: pointer;
+}
+.themePicker .row {
+  font-size: 12px;
+  gap: 5px;
+  align-self: start;
+}
+.swatch {
+  --sample: #142036a1;
+  display: grid;
+  grid-template-columns: 1fr 3fr;
+  padding: 6px;
+  height: 54px;
+  gap: 4px;
+  border-radius: 7px;
+  background: url("./assets/tide.svg") center / 100% 100%;
+}
+.swatch::before,
+.swatch::after {
+  content: "";
+  background: var(--sample);
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px #ffffff4d;
+}
+.swatch[data-sample="system"] {
+  --sample: linear-gradient(110deg, #142036bf 50%, #ffffffe0 50%);
+}
+.swatch[data-sample="light"] {
+  --sample: #ffffffbe;
+}
+.swatch[data-sample="Solid Dark"] {
+  background: #101619;
+  --sample: #243136;
+}
+.swatch[data-sample="Solid Light"] {
+  background: #dce6e6;
+  --sample: white;
+}
+.materialSlider input {
+  padding-inline: 0;
+  width: clamp(110px, 25vw, 300px);
+  cursor: pointer;
+}
+.materialSlider:has(:disabled) {
+  color: var(--muted);
+  opacity: 0.7;
+}
+.materialSlider output,
+.accentPicker output {
+  min-width: 5ch;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+#root .accentPicker input {
+  width: 55px;
+  height: 30px;
+  padding: 0 3px;
+  cursor: pointer;
+}
+.accentPicker output {
+  font-family: "JetBrains Mono Variable", monospace;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.reduced) #root button,
+  :root:not(.reduced) .entry {
+    transition:
+      background-color 0.14s,
+      border-color 0.14s,
+      transform 0.14s;
+  }
+  :root:not(.reduced) #root button:is(.assistantToggle, .toast) {
+    transition-property: transform;
+  }
+  :root:not(.reduced) #root button:active {
+    transform: translateY(1px);
+  }
+  :root:not(.reduced) #root .assistantToggle:hover {
+    transform: translateY(-2px);
+  }
+  :root:not(.reduced) #root .helpdesk {
+    animation: reveal 0.17s ease-out;
+  }
+  @keyframes reveal {
+    from {
+      opacity: 0.2;
+      transform: translateY(8px);
+    }
+  }
+}
+@media (max-width: 1150px) {
+  #root {
+    gap: 7px;
+    padding: 7px;
+  }
+  #root .workbench,
+  #root main {
+    gap: 7px;
+  }
+  #root .collection {
+    padding: 10px 10px 72px;
+  }
+  #root .entry {
+    padding: 6px 4px;
+  }
+  #root .entry.selected {
+    padding-inline-start: 2px;
+  }
+  #root aside {
+    padding-inline: 6px;
+  }
+  #root .unknown {
+    display: none;
+  }
+  #root main > header {
+    padding-inline: 8px;
+    gap: 4px;
+  }
+}
+/* On short displays form values scroll past the floating assistant. */
+@media (max-height: 760px) {
+  #root .settings > section {
+    padding-inline-end: 72px;
+  }
+}
+@media (max-height: 700px) {
+  #root .collection {
+    gap: 7px;
+  }
+  #root main > header {
+    min-height: 46px;
+  }
+  #root .entry {
+    min-height: 47px;
+  }
+  #root aside .brand {
+    margin-bottom: 0;
+  }
+}
+/* Let the webview skip layout and painting of off-screen resource rows. */
+@supports (content-visibility: auto) {
+  .inspectBody > .row,
+  .item:not(:focus-within),
+  .topic {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 54px;
+  }
+  .rows .entry:not(:focus-within):not(:has(.popover)) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 62px;
+  }
+}
+@media (max-width: 1060px) {
+  #root .chatHeader button {
+    padding: 5px;
+  }
+}

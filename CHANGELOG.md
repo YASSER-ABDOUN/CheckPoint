@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 · 2026-12-25 · Cross-Platform & Glass UI preview
+
+- Keep original restore selections and attempt histories. Verify window placement with bounded polling and report constrained dimensions.
+- Add reusable scopes, protected full-text search, review-bound screenshots, schema 3 migration copies, selective cleanup and scheduled retry status.
+- Add browser transfer receipts, duplicate policies and scoped editor Git context. Update both companions alongside the desktop app.
+- Add the floating assistant, local multilingual retrieval, optional reviewed context, Ollama discovery, request cancellation and display settings.
+- Extend Glass Dark, Glass Light and System across the workspace, settings, assistant, menus and dialogs. Preview themes before applying them. Keep checkpoint menus inside the library in both reading directions.
+- Add Linux and macOS desktop adapters, CI and native packaging configurations. Native Unix verification is pending. See [release status](CROSS_PLATFORM_STATUS.md).
+
 ## 0.2.0 · 2026-12-24 · Local preview
 
 - Replaced the large dashboard with a list-first library, optional grid, resizable inspector, pinned projects, history navigation and searchable command palette.

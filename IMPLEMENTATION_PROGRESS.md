@@ -1,3 +1,76 @@
+# Checkpoint 0.3.0 work log
+2026-12-25 • Baseline b72a9219297d51875495121be676dc1560780285. Clean tree. The previous delivery remains under release/0.2.0.
+
+- [x] Stage 1 Audit and reproduce existing bugs.
+- [x] Stage 2 Fix restoration, capture and data reliability.
+- [x] Stage 3 Fix browser and VS Code integrations.
+- [x] Stage 4 Extract platform-specific architecture.
+- [x] Stage 5 Implement Linux and macOS integrations.
+- [x] Stage 6 Build the Glassmorphism design system.
+- [x] Stage 7 Redesign application screens.
+- [x] Stage 8 Implement the floating AI Assistant.
+- [x] Stage 9 Optimize performance and accessibility.
+- [x] Stage 10 Windows test run and local distribution preparation. Native platform release gates remain open.
+
+## Glass theme follow-up
+
+- Extended the shared materials to the complete desktop UI, including project and timeline views, onboarding, settings, dialogs, popovers, notifications and the floating assistant. Added five localized appearance previews and a bundled, scalable background.
+- Corrected grid menu clipping, isolated mixed-direction project names and dates, and removed the delayed transparency change on the assistant button. Preferences and storage formats are unchanged.
+- The refreshed preview uses `release/0.3.0-glass` to preserve the first delivery. See [verification](TESTING_REPORT.md).
+
+## Coverage
+- PHASE 0 — AUDIT AND DEVELOPMENT WORKFLOW — Completed
+- PHASE 1 — FIX ALL IDENTIFIED BUGS — In progress, see the 36 individual results
+- PHASE 2 — CROSS-PLATFORM ARCHITECTURE — Implemented
+- PHASE 3 — WINDOWS SUPPORT — Automated tests passed on x64 fixtures, native application checks remain
+- PHASE 4 — LINUX SUPPORT — Native validation required
+- PHASE 5 — macOS SUPPORT — Native validation required
+- PHASE 6 — CROSS-PLATFORM DATA AND MIGRATIONS — Automated tests passed on the Windows fixtures, manual cross-OS imports pending
+- PHASE 7 — COMPLETE GLASSMORPHISM FRONTEND REDESIGN — Automated tests passed
+- PHASE 8 — NEW APPLICATION SHELL — Automated tests passed
+- PHASE 9 — FLOATING AI ASSISTANT — Automated tests passed
+- PHASE 10 — AI ASSISTANT INTELLIGENCE — Implemented, real provider validation required
+- PHASE 11 — MOTION AND MICRO-INTERACTIONS — Implemented
+- PHASE 12 — PERFORMANCE AND LOW-END HARDWARE — In progress, see the measured results
+- PHASE 13 — INTERNATIONALIZATION AND ACCESSIBILITY — Automated tests passed on the language matrix, assistive technology review pending
+- PHASE 14 — CODE QUALITY AND MAINTAINABILITY — Implemented
+- PHASE 15 — TESTING — In progress, unavailable native environments are documented
+- PHASE 16 — CROSS-PLATFORM CI AND DISTRIBUTION — Implemented, runner validation required
+- PHASE 17 — VERSION AND DOCUMENTATION — Implemented
+
+### Stage 1
+Reviewed the existing guides and reports, Tauri entry points, capability boundaries, data model, migration scripts, platform APIs, native messages, assistant, UI and tests. The 0.2.0 frontend baseline passed 9 tests. Code inspection reproduces state reset on retry, divergent scope defaults, unbound screenshots, early transfer consumption, partial catalog filtering and global AI cancellation. See BUG_TRACKER.md for individual checks. Use isolated fixtures. No signing, publication or push.
+
+### Stage 2
+Added a revision-checked restore ledger, bounded Win32 placement checks, project defaults, thumbnail validation, schedule state and selective cleanup. Windows Rust run passed 15 tests with 3 explicit opt-in cases. TypeScript found a missing Phase import, now corrected. Live application validation remains separate.
+
+### Stage 3
+Added scoped editor metadata, shared URL fixtures, explicit recipient validation and durable per-item acknowledgements. URL corpus passed Node and Rust. 17 Rust tests passed, 3 opt-in. Fixed a misplaced hook reported by the TypeScript build.
+
+### Stage 4
+Target-specific builds now select a shared Rust command boundary and OS capabilities. Windows cargo check --tests and production frontend build passed. Replaced WinHTTP with fixed, cancellable requests and separate timeouts.
+
+### Stage 5
+Added native X11/GIO and NSWorkspace/AX adapters, Keychain and Secret Service, local registrations and package targets. Native Unix compilation needs OS runners. Isolated Win32 restore passed. The opt-in synthetic test measured 69.6 ms for page one versus 4.96 s for legacy full loading before the new search table.
+
+### Stage 6
+Glass and solid material tokens, system appearance, adaptive contrast, density, blur and text settings added. Production build passed. Visual review follows.
+
+### Stage 7
+Library filtering now precedes paging. Search and comparison use metadata and protected full notes. Two workers check availability. Windows suite passed 18 tests including encrypted deep search, and frontend passed 9. Clippy flagged adjacent if statements before formatting.
+
+### Stage 8
+Replaced the dedicated assistant page with an accessible panel. Included editable conversation limits, explicit context and report consent, cancellation, provider preview and offline matching. Browser smoke passed 72 size, theme and locale combinations. First visual review found a duplicate recent heading and an ambiguous Next label, both adjusted.
+
+### Stage 9
+All 15 Vitest tests passed after including tests/*.test.ts. Isolated browser scenarios passed at 72 combinations plus the expanded panel, reduced effects, collapsed navigation, long project name, 1,000-row fixture and delayed AI replies. Native messaging, isolated Brave and 23 default Rust tests passed. Added a performance switch, off-screen rendering containment and incremental page reuse.
+
+
+### Stage 10
+
+Built Windows x64 locally and generated both installers. An initial packaging run returned Windows error 32. Rerunning the bundle commands serially with direct output succeeded. One retry warned that the binary did not expose the bundle type marker for updater use. The final full rebuild packaged both formats without the warning. Checkpoint does not enable an updater. An isolated release host reached Home twice. The 1,000-row full-text test initially took 943.9 ms. This led to one protected row per save with sort metadata, an 8 MiB session cache and a short debounce. The new build also guards cross-OS raw stores, applies app rules after identity derivation and verifies scheduled backup ownership against content. Final test totals include 16 frontend and 27 default Rust cases, two opt-in Rust exercises, and the 72-layout browser matrix. Final benchmark timings were 92.7 ms for page one, 573.5 ms for first search and 127.9 ms for a warm query. EXE, NSIS and MSI version metadata read 0.3.0. See [tests](TESTING_REPORT.md), [platform verification](CROSS_PLATFORM_STATUS.md) and [release checklist](docs/release.md).
+
+## Previous version
 # Checkpoint 0.2.0 implementation ledger
 Started 2026-12-24. Work locally on main. No user data, profiles, or remotes are test fixtures.
 - [x] 0. Read application, schema, commands, extensions, permissions, tests, guides and build setup. Clean starting Git tree.

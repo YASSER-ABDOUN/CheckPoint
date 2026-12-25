@@ -22,7 +22,12 @@ struct Archive {
     entries: Vec<(Save, Vec<Save>)>,
 }
 static PENDING: Mutex<Option<(String, i64, Archive)>> = Mutex::new(None);
-const LIMIT: u64 = 128 * 1024 * 1024;
+const LIMIT: u64 = crate::security::ARCHIVE as u64;
+pub fn discard() {
+    if let Ok(mut pending) = PENDING.lock() {
+        *pending = None
+    }
+}
 pub fn integrity(db: &Db) -> Res<()> {
     let result: String = sql(db.0.query_row("PRAGMA quick_check", [], |r| r.get(0)))?;
     check(
@@ -73,6 +78,7 @@ fn validate(mut data: Archive, external: bool) -> Res<Archive> {
         p.scope = "project".into();
         p.favorite = false;
         if external {
+            p.refs.clear();
             p.apps.clear();
             p.domains.clear();
             p.roots.clear();
@@ -132,9 +138,44 @@ fn validate(mut data: Archive, external: bool) -> Res<Archive> {
     Ok(data)
 }
 pub fn export(db: &Db, pass: &str) -> Res<Vec<u8>> {
-    let clean = validate(collect(db)?, true)?;
-    let data = serde_json::to_vec(&clean).map_err(|_| "Invalid archive")?;
-    check(data.len() <= LIMIT as usize - 55, "File too large")?;
+    let tx = sql(db.0.unchecked_transaction())?;
+    integrity(db)?;
+    let projects = db.projects()?;
+    let head = validate(
+        Archive {
+            schema: 1,
+            projects: projects.clone(),
+            entries: vec![],
+        },
+        true,
+    )?;
+    let mut data = serde_json::to_vec(&head).map_err(|_| "Invalid archive")?;
+    data.truncate(data.len() - 2);
+    let keys = db.ids()?;
+    check(keys.len() <= 100000, "File too large")?;
+    let by_id: HashMap<_, _> = projects.into_iter().map(|p| (p.id.clone(), p)).collect();
+    for (n, k) in keys.into_iter().enumerate() {
+        let save = db.save(&k)?;
+        let project = by_id.get(&save.project).ok_or("Invalid project")?.clone();
+        let part = validate(
+            Archive {
+                schema: 1,
+                projects: vec![project],
+                entries: vec![(save, db.versions(&k)?)],
+            },
+            true,
+        )?;
+        if n > 0 {
+            data.push(b',');
+        }
+        serde_json::to_writer(&mut data, &part.entries[0]).map_err(|_| "Invalid archive")?;
+        check(
+            crate::security::fits(data.len() + 2, LIMIT as usize),
+            "File too large",
+        )?;
+    }
+    data.extend_from_slice(b"]}");
+    sql(tx.commit())?;
     portable(data, pass, true)
 }
 fn local(path: &Path) -> Res<Archive> {
@@ -143,8 +184,9 @@ fn local(path: &Path) -> Res<Archive> {
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     ))?;
     sql(c.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;"))?;
+    crate::db::local_format(&c)?;
     let version: i32 = sql(c.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
-    check((1..=2).contains(&version), "Unknown backup schema")?;
+    check((1..=3).contains(&version), "Unknown backup schema")?;
     if version == 1 {
         sql(c.execute_batch("PRAGMA query_only=OFF;CREATE TEMP TABLE catalog(owner TEXT PRIMARY KEY,data BLOB);PRAGMA query_only=ON;"))?
     }
@@ -266,37 +308,160 @@ fn backup_list(dir: &Path) -> Res<Vec<String>> {
 pub fn list() -> Res<Vec<String>> {
     backup_list(&home()?.join("backups"))
 }
-pub fn snapshot(db: &Db, scheduled: bool) -> Res<()> {
+struct Partial(std::path::PathBuf);
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+fn directory() -> Res<std::path::PathBuf> {
     let dir = home()?.join("backups");
     fs::create_dir_all(&dir).map_err(|_| "Backup unavailable")?;
-    let temp = dir.join(format!("{}.partial", id()));
-    sql(db
-        .0
-        .backup("main", &temp, None::<fn(rusqlite::backup::Progress)>))?;
-    local(&temp)?;
-    if scheduled {
-        let path = dir.join(format!("auto-{}.sqlite", now()));
-        fs::hard_link(&temp, &path).map_err(|_| "Backup unavailable")?;
-        let keep = db.prefs()?.backup_keep.clamp(1, 50);
-        for name in backup_list(&dir)?.into_iter().skip(keep) {
-            let file = dir.join(name);
-            if db.get::<bool>(&format!("owned-{}", file.display()))? == Some(true) {
-                fs::remove_file(file).map_err(|_| "Backup retention failed")?;
+    check(
+        dir.symlink_metadata().is_ok_and(|m| m.is_dir()),
+        "Unsafe directory",
+    )?;
+    Ok(dir)
+}
+pub fn cleanup(db: &Db) -> Res<()> {
+    let dir = directory()?;
+    for e in fs::read_dir(&dir)
+        .map_err(|_| "Backup unavailable")?
+        .flatten()
+    {
+        let path = e.path();
+        if path.extension().is_some_and(|s| s == "partial")
+            && path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+            && e.file_type().is_ok_and(|t| t.is_file())
+            && db.get::<bool>(&format!("temp-{}", path.display()))? == Some(true)
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+    Ok(())
+}
+fn file_digest(path: &Path) -> Res<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let mut f = fs::File::open(path).map_err(|_| "Backup unavailable")?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).map_err(|_| "Backup unavailable")?;
+    Ok(h.finalize().to_vec())
+}
+pub fn owned(db: &Db, keep: usize, delete: bool) -> Res<Value> {
+    tracked(db, &directory()?, keep, delete)
+}
+fn tracked(db: &Db, dir: &Path, keep: usize, delete: bool) -> Res<Value> {
+    let mut bytes = 0;
+    let mut count = 0;
+    for name in backup_list(dir)? {
+        let file = dir.join(name);
+        let key = format!("owned-{}", file.display());
+        if db.get::<bool>(&key)? == Some(true) {
+            let meta = file.symlink_metadata().map_err(|_| "Backup unavailable")?;
+            check(meta.is_file(), "Backup unavailable")?;
+            let stamp = format!("owned-hash-{}", file.display());
+            if let Some(digest) = db.get::<Vec<u8>>(&stamp)? {
+                if file_digest(&file)? != digest {
+                    continue;
+                }
+            } else if delete && local(&file).is_err() {
+                continue;
+            }
+            bytes += meta.len();
+            count += 1;
+            if delete && count > keep {
+                fs::remove_file(&file).map_err(|_| "Backup retention failed")?;
+                sql(db
+                    .0
+                    .execute("DELETE FROM vault WHERE id IN (?,?)", [key, stamp]))?;
             }
         }
-        db.put(&format!("owned-{}", path.display()), &true)?;
-    } else {
-        let result =
-            crate::commands::export_file(&fs::read(&temp).map_err(|_| "Backup failed")?, "sqlite");
-        let _ = fs::remove_file(temp);
-        return result;
     }
-    let _ = fs::remove_file(temp);
-    Ok(())
+    Ok(json!({"count":count,"bytes":bytes}))
+}
+pub fn snapshot(db: &Db, scheduled: bool) -> Res<()> {
+    let dir = directory()?;
+    let temp = Partial(dir.join(format!("{}.partial", id())));
+    let key = format!("temp-{}", temp.0.display());
+    db.put(&key, &true)?;
+    let result = (|| {
+        sql(db
+            .0
+            .backup("main", &temp.0, None::<fn(rusqlite::backup::Progress)>))?;
+        let copy = Db(sql(Connection::open_with_flags(
+            &temp.0,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ))?);
+        integrity(&copy)?;
+        for id in copy.ids()? {
+            copy.save(&id)?;
+            copy.versions(&id)?;
+        }
+        drop(copy);
+        if scheduled {
+            let path = dir.join(format!("auto-{}.sqlite", now()));
+            let digest = file_digest(&temp.0)?;
+            db.put(&format!("owned-hash-{}", path.display()), &digest)?;
+            fs::hard_link(&temp.0, &path).map_err(|_| "Backup unavailable")?;
+            if let Err(e) = db.put(&format!("owned-{}", path.display()), &true) {
+                let _ = fs::remove_file(&path);
+                return Err(e);
+            }
+            owned(db, db.prefs()?.backup_keep.clamp(1, 50), true)?;
+            Ok(())
+        } else {
+            crate::commands::export_stream(
+                fs::File::open(&temp.0).map_err(|_| "Backup failed")?,
+                "sqlite",
+            )
+        }
+    })();
+    let path = temp.0.clone();
+    drop(temp);
+    if !path.exists() {
+        sql(db.0.execute("DELETE FROM vault WHERE id=?", [key]))?;
+    }
+    result
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rotation_leaves_external_files() -> Res<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let own = dir.join("auto-1234567890001.sqlite");
+        let user = dir.join("auto-1234567890002.sqlite");
+        let replaced = dir.join("auto-1234567890003.sqlite");
+        for p in [&own, &replaced] {
+            fs::write(p, b"owned").unwrap();
+            db.put(&format!("owned-{}", p.display()), &true)?;
+            db.put(&format!("owned-hash-{}", p.display()), &file_digest(p)?)?;
+        }
+        fs::write(&user, b"not tracked").unwrap();
+        fs::write(&replaced, b"user copy").unwrap();
+        assert_eq!(tracked(&db, dir, 0, false)?["count"], 1);
+        assert!(own.exists());
+        tracked(&db, dir, 0, true)?;
+        assert!(!own.exists());
+        assert!(user.exists() && replaced.exists());
+        Ok(())
+    }
+    #[test]
+    fn temp_guard_cleans_on_early_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("fixture.partial");
+        fs::write(&file, b"fixture").unwrap();
+        let other = tmp.path().join("external.partial");
+        fs::write(&other, b"owned by user").unwrap();
+        drop(Partial(file.clone()));
+        assert!(!file.exists());
+        assert!(other.exists());
+    }
     #[test]
     fn additive_recovery() -> Res<()> {
         let db = Db::open(Path::new(":memory:"))?;

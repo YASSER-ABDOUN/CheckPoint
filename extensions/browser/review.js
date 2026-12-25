@@ -1,4 +1,5 @@
 const el = (id) => document.getElementById(id);
+let delivery;
 let items = [],
   restoring = false;
 chrome.storage.local
@@ -6,6 +7,7 @@ chrome.storage.local
   .then((r) => (el("exclude").value = r.blocked || ""));
 function safe(value, mode = el("mode").value) {
   try {
+    if (/[\\\p{Cc}]/u.test(value)) return null;
     const u = new URL(value);
     if (!["http:", "https:"].includes(u.protocol) || u.username || u.password)
       return null;
@@ -17,30 +19,28 @@ function safe(value, mode = el("mode").value) {
       for (const [k, v] of pairs) u.searchParams.append(k, v);
     } else if (mode !== "full") u.search = "";
     if (mode !== "full") u.hash = "";
+    const decoded = decodeURIComponent(u.pathname);
     if (
-      [...u.searchParams]
-        .flat()
-        .concat(decodeURIComponent(u.hash))
-        .some((s) =>
-          /pass|oauth|token|secret|credential|session|bearer|code|jwt|key|signature|ticket|saml|auth|%|@|[a-z0-9]{25,}/i.test(
-            s,
-          ),
-        )
+      decoded.split("/").length !== u.pathname.split("/").length ||
+      u.href.length > 4096 ||
+      [...u.searchParams.keys()].some((k) => k.toLowerCase() === "code") ||
+      [
+        u.hostname,
+        decoded,
+        decodeURIComponent(u.hash),
+        ...[...u.searchParams].flat(),
+      ].some((s) =>
+        /[\\%@\p{Cc}\uFFFD]|(?:^|[^a-z0-9])(?:login|signin|auth|oauth2?|token|password|pass|reset|session|invite|callback|secret|verify|credential|bearer|jwt|key|signature|ticket|saml|apikey|accesskey|magiclink)(?![a-z0-9])|[a-z0-9]{25,}|sign-in|magic-link|code=|\/s\//iu.test(
+          s,
+        ),
+      )
     )
       return null;
-    if (u.pathname.includes("%")) return null;
     const blocked = el("exclude")
       .value.split(",")
       .map((v) => v.toLowerCase().trim())
       .filter(Boolean);
-    if (
-      blocked.some((v) => u.hostname.includes(v)) ||
-      /login|sign-?in|auth|token|password|reset|session|invite|callback|secret|verify|magic-link|%25|\/s\//i.test(
-        u.href,
-      ) ||
-      u.pathname.split("/").some((s) => s.length > 36)
-    )
-      return null;
+    if (blocked.some((v) => u.hostname.includes(v))) return null;
     return u.href;
   } catch {
     return null;
@@ -112,8 +112,11 @@ async function review(restore) {
     return;
   await chrome.storage.local.set({ blocked: el("exclude").value });
   if (restore) {
-    items = (await message({ op: "restore" })).items.filter(
-      (i) => safe(i.path, i.privacy) === i.path,
+    delivery = await message({ op: "restore" });
+    items = delivery.items.filter(
+      (i, n) =>
+        delivery.states[n] === "WaitingForCompanion" &&
+        safe(i.path, i.privacy) === i.path,
     );
   } else {
     for (const w of await chrome.windows.getAll({
@@ -170,50 +173,82 @@ el("confirm").onclick = handle(async () => {
     return;
   el("confirm").disabled = true;
   if (restoring) {
-    const seen = new Set(
-      (await chrome.tabs.query({}))
-        .filter((t) => !t.incognito)
-        .map((t) => t.url),
-    );
-    // Keep this popup alive by creating the other windows in the background.
-    for (const windowId of new Set(selected.map((i) => i.window))) {
-      const list = selected.filter((i) => {
-        if (i.window !== windowId || seen.has(i.path)) return false;
-        seen.add(i.path);
-        return true;
-      });
-      if (!list.length) continue;
-      const w = await chrome.windows.create({
-        url: list[0].path,
-        focused: false,
-        incognito: false,
-      });
-      const groups = new Map();
-      for (const [n, i] of list.entries()) {
-        if (n) await new Promise((resolve) => setTimeout(resolve, 250));
-        const id = n
-          ? (
-              await chrome.tabs.create({
-                windowId: w.id,
+    const policy = delivery.policy || "allow",
+      seen = new Set(
+        ["profile", "global"].includes(policy)
+          ? (await chrome.tabs.query({}))
+              .filter((t) => !t.incognito)
+              .map((t) => t.url)
+          : [],
+      );
+    let failures = 0;
+    for (const wid of new Set(selected.map((i) => i.window))) {
+      let win;
+      const groups = new Map(),
+        local = new Set();
+      for (const i of selected.filter((i) => i.window === wid)) {
+        const fields = {
+          transfer: delivery.transfer,
+          slot: delivery.items.indexOf(i),
+        };
+        await message({ op: "begin", ...fields });
+        let status = "Failed";
+        try {
+          if (
+            (policy === "window" && local.has(i.path)) ||
+            (["profile", "global"].includes(policy) && seen.has(i.path))
+          ) {
+            status = "Skipped";
+          } else {
+            let id;
+            if (!win) {
+              win = await chrome.windows.create({
                 url: i.path,
-                active: false,
-              })
-            ).id
-          : w.tabs[0].id;
-        if (i.pinned || i.active)
-          await chrome.tabs.update(id, { pinned: i.pinned, active: i.active });
-        if (i.group && !i.pinned)
-          groups.set(i.group, [...(groups.get(i.group) || []), id]);
+                focused: false,
+                incognito: false,
+              });
+              id = win.tabs[0].id;
+            } else {
+              id = (
+                await chrome.tabs.create({
+                  windowId: win.id,
+                  url: i.path,
+                  active: false,
+                })
+              ).id;
+            }
+            status = "PartiallyRestored";
+            seen.add(i.path);
+            local.add(i.path);
+            if (i.pinned || i.active)
+              await chrome.tabs.update(id, {
+                pinned: i.pinned,
+                active: i.active,
+              });
+            if (i.group && !i.pinned) {
+              let groupId = groups.get(i.group);
+              if (groupId === undefined) {
+                groupId = await chrome.tabs.group({
+                  tabIds: [id],
+                  createProperties: { windowId: win.id },
+                });
+                groups.set(i.group, groupId);
+                await chrome.tabGroups.update(groupId, {
+                  title: i.group.split("|").slice(1).join("|"),
+                });
+              } else await chrome.tabs.group({ groupId, tabIds: [id] });
+            }
+            status = "Confirmed";
+          }
+        } catch {
+          failures++;
+        }
+        await message({ op: "ack", ...fields, status });
       }
-      for (const [key, tabIds] of groups) {
-        const gid = await chrome.tabs.group({
-          tabIds,
-          createProperties: { windowId: w.id },
-        });
-        await chrome.tabGroups.update(gid, {
-          title: key.split("|").slice(1).join("|"),
-        });
-      }
+    }
+    if (failures) {
+      el("status").textContent = failures + " tabs need review in Checkpoint.";
+      return;
     }
   } else await message({ op: "capture", items: selected });
   items = [];

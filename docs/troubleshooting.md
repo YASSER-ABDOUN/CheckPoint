@@ -17,3 +17,12 @@ Start with Settings → Diagnostics → Run diagnostics. Copy the sanitized repo
 | Blank window or no startup | Verify Evergreen WebView2, the x64 architecture and the adjacent WebView2Loader.dll. Keep the data folder intact. |
 
 A Restore action records full completion only for a completely confirmed batch. Review applications, documents and companion requests separately. Cancellation stops remaining work. It leaves applications already opened running.
+
+## 0.3.0 checks
+
+- Empty capture or no automatic save. Link a project folder or app first. Review global and project exclusions, approvals, privacy and pause. Select the project in Auto save and inspect last attempt, success, last change, next run and the last failure. An unchanged capture need not create a new record. Failed runs use short retries before returning to the configured interval.
+- Partial result. Inspect Attempts, activation method, timing and OS error. Retry failed resources, resume cancelled work or review unconfirmed items separately. Check whether the application already opened. For CP-205 try increasing the placement check in Appearance. Revit may enforce a minimum size or its own startup layout.
+- Waiting for companion. Use the matching browser and profile or run the editor restore command. A recent handshake, a usable capture and a ten-minute transfer are distinct. Re-open the review page for unclaimed resources. Re-register after moving the desktop executable. A transfer interrupted during execution needs manual review.
+- Missing keyring. Unlock the original Secret Service collection or Keychain before starting. Keep your existing database and key store intact. On a new OS use a portable archive.
+- If the panels appear opaque, open Settings → Appearance, choose Glass Dark or Glass Light, enable Transparency, turn off Performance mode and lower opacity from 100%. Select Apply. System accessibility settings and webview support can also force solid panels.
+- Graphics stutter. Enable Performance mode or a solid theme. Reduce blur, lower zoom or collapse the sidebar. For provider timeouts see [assistant settings](assistant.md).

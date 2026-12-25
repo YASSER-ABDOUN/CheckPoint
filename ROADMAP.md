@@ -1,5 +1,7 @@
 # Checkpoint
 
+For 0.3.0, the [implementation report](IMPLEMENTATION_REPORT.md) and [feature matrix](CROSS_PLATFORM_STATUS.md) track what is built and tested. Native Linux and macOS compilation, packaging and interactive tests remain open. Prioritize cross-OS reference mapping, robust application matching, accessible interaction reviews and fresh upgrade installations.
+
 - [x] Foundation, project model, SQLite, protected local saves and independent slot histories
 - [x] Implement Windows capture and restore, selective preview and per-item results
 - [x] Desktop navigation, history, onboarding, preferences and localized layouts

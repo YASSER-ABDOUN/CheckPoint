@@ -7,8 +7,10 @@ function exchange(data) {
     .inspect("executable")?.globalValue;
   if (
     !exe ||
-    !/^[a-z]:\\/i.test(exe) ||
-    path.basename(exe).toLowerCase() !== "checkpoint.exe"
+    !path.isAbsolute(exe) ||
+    exe.startsWith("\\\\") ||
+    path.basename(exe).toLowerCase() !==
+      (process.platform === "win32" ? "checkpoint.exe" : "checkpoint")
   )
     throw Error();
   return new Promise((resolve, reject) => {
@@ -41,18 +43,31 @@ function exchange(data) {
 }
 function valid(file) {
   return (
-    /^[a-z]:\\/i.test(file) &&
+    path.isAbsolute(file) &&
+    !file.startsWith("\\\\") &&
     !/[":]/.test(file.slice(2)) &&
     !/(^|[\\/])(\.env[^\\/]*|id_rsa|credentials|secrets?)([\\/.]|$)|\.(pem|pfx|key|exe|dll|lnk|cmd|bat|ps1|vbs|jscript|msi|url|scr|code-workspace)$/i.test(
       file,
     )
   );
 }
-async function gitInfo() {
+async function gitInfo(selected) {
   const ext = v.extensions.getExtension("vscode.git");
   if (!ext?.isActive) return "";
   const lines = [];
-  for (const repo of ext.exports.getAPI(1).repositories) {
+  const belongs = (root, file) => {
+    const rel = path.relative(root, file);
+    return (
+      !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep)
+    );
+  };
+  const repos = [...ext.exports.getAPI(1).repositories].sort(
+    (a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length,
+  );
+  const owner = (file) => repos.find((r) => belongs(r.rootUri.fsPath, file));
+  for (const repo of repos) {
+    const chosen = selected.filter((i) => owner(i.path) === repo);
+    if (!chosen.length) continue;
     const state = repo.state;
     lines.push(
       [
@@ -62,7 +77,16 @@ async function gitInfo() {
       ].join(" · "),
     );
     for (const c of [...state.indexChanges, ...state.workingTreeChanges])
-      if (valid(c.uri.fsPath)) lines.push("M " + path.basename(c.uri.fsPath));
+      if (
+        valid(c.uri.fsPath) &&
+        owner(c.uri.fsPath) === repo &&
+        chosen.some((i) =>
+          i.group === "folder"
+            ? belongs(i.path, c.uri.fsPath)
+            : i.path === c.uri.fsPath,
+        )
+      )
+        lines.push("M " + path.basename(c.uri.fsPath));
   }
   return lines.join("\n").slice(0, 5000);
 }
@@ -131,7 +155,7 @@ async function capture() {
     "Save edits first. Checkpoint sends file references only.",
   );
   if (!selected?.length) return;
-  const git = await gitInfo();
+  const git = await gitInfo(selected);
   const include =
     git &&
     (await v.window.showInformationMessage(
@@ -153,19 +177,24 @@ async function capture() {
 async function restore() {
   const data = await exchange({ op: "restore" });
   const list = await pick(
-    data.items.filter((i) => valid(i.path)),
+    data.items.filter(
+      (i, n) => valid(i.path) && data.states[n] === "WaitingForCompanion",
+    ),
     "Choose trusted local files and folders to reopen",
   );
   if (!list?.length) return;
   let failed = 0;
   for (const i of list.sort((a, b) => Number(a.active) - Number(b.active))) {
     try {
+      const fields = { slot: data.items.indexOf(i), transfer: data.transfer };
+      await exchange({ op: "begin", ...fields });
       const uri = v.Uri.file(i.path);
       if (i.group === "folder") {
         if (!v.workspace.workspaceFolders?.some((f) => f.uri.fsPath === i.path))
           await v.commands.executeCommand("vscode.openFolder", uri, {
             forceNewWindow: true,
           });
+        await exchange({ op: "ack", ...fields, status: "PartiallyRestored" });
         continue;
       }
       const doc = await v.workspace.openTextDocument(uri);
@@ -177,7 +206,14 @@ async function restore() {
       editor.selection = new v.Selection(cursor, cursor);
       const pos = doc.validatePosition(new v.Position(i.scroll, 0));
       editor.revealRange(new v.Range(pos, pos), v.TextEditorRevealType.AtTop);
+      await exchange({ op: "ack", ...fields, status: "Confirmed" });
     } catch {
+      await exchange({
+        op: "ack",
+        transfer: data.transfer,
+        slot: data.items.indexOf(i),
+        status: "Failed",
+      }).catch(() => undefined);
       failed++;
     }
   }

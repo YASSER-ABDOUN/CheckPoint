@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Camera,
   RotateCw,
@@ -105,7 +105,7 @@ export function ProjectDialog() {
         items={scopes}
         change={(scope) => patch({ scope })}
       />
-      {(["roots", "apps", "domains", "exclude"] as const).map((key) => (
+      {(["roots", "apps", "domains", "refs", "exclude"] as const).map((key) => (
         <Field
           key={key}
           label={key}
@@ -167,24 +167,40 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
     prefs = lib!.prefs;
   const [step, next] = useState(edit ? 1 : 0),
     [s, save] = useState(initial),
-    [selected, select] = useState<number[]>([]),
+    [selected, setSelected] = useState<number[]>([]),
     [loading, load] = useState(false),
     [all, expand] = useState(true);
   const [owned, mark] = useState<number[]>([]),
     [scope, scopeTo] = useState("custom");
+  const [custom, setCustom] = useState<number[]>([]);
+  const ticket = useRef(0);
+  function select(ids: number[]) {
+    ticket.current++;
+    setSelected(ids);
+    save((prev) => ({ ...prev, details: { ...prev.details, shot: "" } }));
+  }
+  useEffect(() => {
+    if (prefs.privacy || !prefs.shots) {
+      ticket.current++;
+      save((prev) => ({ ...prev, details: { ...prev.details, shot: "" } }));
+    }
+  }, [prefs.privacy, prefs.shots]);
   const d = s.details;
   const patch = (v: Partial<Details>) =>
     save({ ...s, details: { ...d, ...v } });
   const project = lib!.projects.find((p) => p.id === s.project)!;
   async function scan(id: string) {
+    select([]);
     load(true);
     try {
-      const data = await api<{ items: Item[]; owned: number[]; git: string }>(
-        "scan",
-        {
-          project: id,
-        },
-      );
+      const data = await api<{
+        items: Item[];
+        owned: number[];
+        custom?: number[];
+        git: string;
+      }>("scan", {
+        project: id,
+      });
       save({
         ...s,
         project: id,
@@ -192,10 +208,12 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
         slot: id === s.project ? s.slot : 0,
         details: { ...d, git: data.git, shot: "", imported: false },
       });
-      const mode = lib!.projects.find((p) => p.id === id)?.scope || "workspace";
+      const mode =
+        get().lib!.projects.find((p) => p.id === id)?.scope || "project";
       scopeTo(mode);
       mark(data.owned ?? []);
-      select(selection(data.items, data.owned ?? [], mode));
+      setCustom(data.custom ?? []);
+      select(selection(data.items, data.owned ?? [], mode, data.custom));
     } catch (e) {
       fail(e);
     } finally {
@@ -227,7 +245,10 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
           ...d,
           git:
             !edit &&
-            !s.items.some((i, n) => i.kind === "code" && selected.includes(n))
+            (!s.items.some((i) => i.kind === "code") ||
+              s.items.some(
+                (i, n) => i.kind === "code" && !selected.includes(n),
+              ))
               ? ""
               : d.git,
         },
@@ -301,13 +322,60 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
             items={scopes}
             change={(mode) => {
               scopeTo(mode);
-              select(selection(s.items, owned, mode));
+              select(selection(s.items, owned, mode, custom));
             }}
           />
           <div className="row wrap">
+            {!selected.length && (
+              <small role="status">{t("Select at least one resource")}</small>
+            )}
             <button onClick={() => select(s.items.map((_, i) => i))}>
               {t("Select all")}
             </button>
+            {selected.length > 0 && (
+              <button
+                onClick={() =>
+                  run(async () => {
+                    const refs = [
+                      ...new Set(
+                        selected
+                          .map((n) =>
+                            s.items[n].kind === "app"
+                              ? s.items[n].key
+                              : s.items[n].kind === "tab"
+                                ? [
+                                    "tab",
+                                    s.items[n].browser,
+                                    s.items[n].profile,
+                                    s.items[n].path,
+                                  ].join(":")
+                                : s.items[n].path,
+                          )
+                          .filter(Boolean),
+                      ),
+                    ];
+                    if (
+                      !refs.length ||
+                      !(await ask(
+                        t("Remember references") +
+                          " · " +
+                          refs.length +
+                          "? " +
+                          t("Scope help"),
+                      ))
+                    )
+                      return;
+                    await mutate("project", {
+                      project: { ...project, scope: "custom", refs },
+                    });
+                    scopeTo("custom");
+                    await scan(s.project);
+                  })
+                }
+              >
+                {t("Remember references")}
+              </button>
+            )}
             <button onClick={() => select([])}>{t("Deselect all")}</button>
             <button onClick={() => expand(!all)}>
               {t(all ? "Collapse" : "Expand")}
@@ -355,13 +423,18 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
                                           "Capture only this window? Check for sensitive content.",
                                         ),
                                       )
-                                    )
-                                      patch({
-                                        shot: await api<string>("thumbnail", {
-                                          item: i,
-                                          project: s.project,
-                                        }),
-                                      });
+                                    ) {
+                                      const seq = ++ticket.current;
+                                      const shot = await api<string>(
+                                        "thumbnail",
+                                        { item: i, project: s.project },
+                                      );
+                                      if (ticket.current === seq)
+                                        save((prev) => ({
+                                          ...prev,
+                                          details: { ...prev.details, shot },
+                                        }));
+                                    }
                                   })
                                 }
                               >
@@ -397,9 +470,15 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
           )}
           {!s.items.length && <p>{t("No supported items")}</p>}
           <div className="row wrap">
-            {(["folder", "document", "terminal"] as const)
+            {(["folder", "document", "app", "terminal"] as const)
               .filter(
-                (k) => !prefs.skip.includes(k) && !project.skip.includes(k),
+                (k) =>
+                  (k !== "terminal" || lib!.capabilities?.terminal !== false) &&
+                  (k !== "app" ||
+                    lib!.capabilities?.os === "linux" ||
+                    lib!.capabilities?.os === "macos") &&
+                  !prefs.skip.includes(k) &&
+                  !project.skip.includes(k),
               )
               .map((k) => (
                 <button className="surface" key={k} onClick={() => pick(k)}>
@@ -485,7 +564,7 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
           )}
           <button
             className="primary"
-            disabled={!!step && !d.name.trim()}
+            disabled={(!edit && !selected.length) || (!!step && !d.name.trim())}
             onClick={() => (step ? run(submit) : next(1))}
           >
             {step ? t("Save") : t("Next") + " · " + selected.length}

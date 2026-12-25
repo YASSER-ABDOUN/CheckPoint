@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ShieldCheck,
   Save,
@@ -76,11 +76,13 @@ function Types({ p, patch }: { p: Prefs; patch: (v: Partial<Prefs>) => void }) {
           "Send tabs or editors from a companion within 15 minutes, then refresh.",
         )}
       </p>
-      <Toggle
-        label="Allow window screenshots after preview"
-        on={p.shots}
-        change={(shots) => patch({ shots })}
-      />
+      {get().lib?.capabilities?.shots !== false && (
+        <Toggle
+          label="Allow window screenshots after preview"
+          on={p.shots}
+          change={(shots) => patch({ shots })}
+        />
+      )}
       <Toggle
         label="Approve these categories for quick and automatic saves"
         on={p.approved}
@@ -194,15 +196,49 @@ export function Settings() {
     [extension, ext] = useState(""),
     [browser, browse] = useState("chrome");
   const pr = lib!.projects.find((x) => x.id === project)!;
+  const [models, detected] = useState<string[]>([]);
   const [interval, every] = useState(pr.auto);
+  const [schedule, showSchedule] = useState<{
+    reason: string;
+    usable: boolean;
+    timer: {
+      attempt: number;
+      success: number;
+      changed: number;
+      next: number;
+      error: string;
+    };
+  }>();
+  useEffect(() => {
+    if (section !== "Auto save") return;
+    let alive = true;
+    const read = () =>
+      api<NonNullable<typeof schedule>>("schedule", { project })
+        .then((v) => {
+          if (alive) showSchedule(v);
+        })
+        .catch(() => {});
+    void read();
+    const timer = setInterval(read, 15000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [project, section, lib]);
+
   const patch = (v: Partial<Prefs>) => change({ ...p, ...v });
   const bool = (key: keyof Prefs, label: string) => (
     <Toggle label={label} on={!!p[key]} change={(v) => patch({ [key]: v })} />
   );
+  const accent = p.accent === "#8476fa" ? "#108575" : p.accent;
+  const glass =
+    !p.theme.startsWith("Solid") && p.material !== false && !p.performance;
   const conflict = new Set(p.shortcuts).size < 6;
   async function apply() {
     if (section === "Auto save" && interval > 0 && !p.approved)
       throw t("Approve capture preferences first");
+    if (section === "Auto save" && interval > 0 && !schedule?.usable)
+      throw t("Configure scope");
     await preference(p);
     if (section === "Auto save")
       await mutate("project", { project: { ...pr, auto: interval } });
@@ -259,23 +295,76 @@ export function Settings() {
             />
             {bool("clock24", "24-hour clock")}
             {bool("tray", "Close to tray")}
-            {bool("startup", "Launch at sign-in")}
+            {lib!.capabilities?.startup !== false &&
+              bool("startup", "Launch at sign-in")}
           </>
         )}
         {section === "Appearance" && (
           <>
-            <Choice
-              label="Theme"
-              value={p.theme}
-              items={["system", "dark", "light"]}
-              change={(theme) => patch({ theme })}
+            <fieldset className="themePicker">
+              <legend>{t("Theme")}</legend>
+              {[
+                ["system", "system"],
+                ["dark", "Glass Dark"],
+                ["light", "Glass Light"],
+                ["Solid Dark", "Solid Dark"],
+                ["Solid Light", "Solid Light"],
+              ].map(([value, label]) => (
+                <label key={value}>
+                  <span
+                    className="swatch"
+                    data-sample={value}
+                    aria-hidden="true"
+                  />
+                  <span className="row">
+                    <input
+                      type="radio"
+                      name="theme"
+                      checked={value === p.theme}
+                      onChange={() => patch({ theme: value })}
+                    />
+                    {t(label)}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            <Toggle
+              label="Transparency"
+              on={p.material !== false}
+              change={(material) => patch({ material })}
             />
-            <Field
-              label="Accent"
-              type="color"
-              value={p.accent === "#8476fa" ? "#108575" : p.accent}
-              change={(accent) => patch({ accent })}
-            />
+            {(
+              [
+                ["blur", 0, 36, 20],
+                ["opacity", 68, 100, 84],
+                ["zoom", 90, 125, 100],
+                ["verifyMs", 600, 8000, 2400],
+              ] as const
+            ).map(([k, min, max, fallback]) => (
+              <label key={k} className="row materialSlider">
+                <span className="grow">{t(k)}</span>
+                <input
+                  aria-label={t(k)}
+                  type="range"
+                  disabled={!glass && (k === "blur" || k === "opacity")}
+                  min={min}
+                  max={max}
+                  value={p[k] ?? fallback}
+                  onChange={(e) => patch({ [k]: +e.target.value })}
+                />
+                <output>{p[k] ?? fallback}</output>
+              </label>
+            ))}
+            <label className="row accentPicker">
+              <span className="grow">{t("Accent")}</span>
+              <input
+                type="color"
+                value={accent}
+                onChange={(e) => patch({ accent: e.target.value })}
+              />
+              <output dir="ltr">{accent}</output>
+            </label>
+            {bool("performance", "Performance mode")}
             {bool("reduced", "Reduced motion")}
             {bool("compact", "Compact mode")}
             {bool("collapsed", "Collapse sidebar")}
@@ -308,7 +397,13 @@ export function Settings() {
               value={String(p.timeout ?? 18)}
               change={(v) => patch({ timeout: +v })}
             />
-            {bool("position", "Restore window positions")}
+            {lib!.capabilities?.position === false ? (
+              <p>
+                {lib!.capabilities.session} · {t("Layout unavailable")}
+              </p>
+            ) : (
+              bool("position", "Restore window positions")
+            )}
             {bool("reuse", "Reuse open windows")}
             {bool("confirm", "Confirm before opening")}
             <Field
@@ -340,10 +435,28 @@ export function Settings() {
               )}
             </p>
             <div className="row wrap">
+              {schedule && (
+                <div className="stack">
+                  <b>{t(schedule.reason || "Active")}</b>
+                  {!schedule.usable && <small>{t("Configure scope")}</small>}
+                  {(["attempt", "success", "changed", "next"] as const).map(
+                    (k) => (
+                      <small key={k}>
+                        {t(k === "next" ? "scheduleNext" : k)} ·{" "}
+                        {schedule.timer[k] && !(schedule.reason && k === "next")
+                          ? new Date(schedule.timer[k]).toLocaleString()
+                          : "—"}
+                      </small>
+                    ),
+                  )}
+                  {schedule.timer.error}
+                </div>
+              )}
               {[0, 5, 15, 30, 60].map((v) => (
                 <button
                   className={interval === v ? "active" : "surface"}
                   key={v}
+                  disabled={!!v && !schedule?.usable}
                   onClick={() => every(v)}
                 >
                   {v || t("Off")}
@@ -408,27 +521,7 @@ export function Settings() {
             >
               {t("Clear companion inbox")}
             </button>
-            <button
-              className="danger"
-              onClick={() =>
-                run(async () => {
-                  if (
-                    (await ask(
-                      t(
-                        "Permanently remove all local saves, projects and settings?",
-                      ),
-                    )) &&
-                    (await ask(t("This cannot be undone. Continue?")))
-                  ) {
-                    await mutate("clear");
-                    go("Home");
-                    modal("welcome");
-                  }
-                })
-              }
-            >
-              {t("Clear local data")}
-            </button>
+            <Removal />
           </>
         )}
         {section === "Integrations" && (
@@ -554,6 +647,37 @@ export function Settings() {
                 change={(model) => patch({ model })}
               />
             )}
+            <Field
+              label="Assistant shortcut"
+              value={p.assistantKey ?? "Ctrl+Shift+A"}
+              change={(assistantKey) => patch({ assistantKey })}
+            />
+            {p.ai !== "offline" && (
+              <Field
+                label="First response seconds"
+                type="number"
+                value={String(p.aiWait ?? 150)}
+                change={(v) => patch({ aiWait: +v })}
+              />
+            )}
+            {p.ai === "ollama" && (
+              <>
+                <button
+                  className="surface"
+                  disabled={lib!.prefs.ai !== "ollama" || p.privacy}
+                  onClick={() =>
+                    run(async () => detected(await api<string[]>("models")))
+                  }
+                >
+                  {t("Discover local models")}
+                </button>
+                {models.map((model) => (
+                  <button key={model} onClick={() => patch({ model })}>
+                    {model}
+                  </button>
+                ))}
+              </>
+            )}
             {p.ai === "openai" && (
               <>
                 <p>{t("Key help")}</p>
@@ -595,7 +719,7 @@ export function Settings() {
         )}
         {(section === "Help" || section === "About") && (
           <>
-            <h3>Checkpoint 0.2.0</h3>
+            <h3>Checkpoint 0.3.0</h3>
             <button className="surface" onClick={() => go("Assistant")}>
               {t("Assistant")}
             </button>
@@ -633,5 +757,102 @@ export function Settings() {
         )}
       </section>
     </div>
+  );
+}
+
+function Removal() {
+  const [parts, choose] = useState<string[]>([]);
+  const all = parts.includes("all");
+  const opts = [
+    "checkpoints",
+    "projects",
+    "settings",
+    "history",
+    "credentials",
+    "backups",
+    "registrations",
+    "all",
+  ];
+  return (
+    <details>
+      <summary>{t("Clear local data")}</summary>
+      {opts.map((k) => (
+        <Toggle
+          key={k}
+          label={"Remove " + k}
+          on={
+            all ||
+            parts.includes(k) ||
+            (k === "checkpoints" && parts.includes("projects"))
+          }
+          change={() =>
+            choose(
+              k === "all"
+                ? all
+                  ? []
+                  : ["all"]
+                : toggle(
+                    parts.filter((v) => v !== "all"),
+                    k,
+                  ),
+            )
+          }
+        />
+      ))}
+      <button
+        className="danger"
+        disabled={!parts.length}
+        onClick={() =>
+          run(async () => {
+            const d = await api<{
+              backups: { bytes: number; count: number };
+              projects: number;
+              saves: number;
+            }>("removal");
+            const selected = (
+              all
+                ? opts.slice(0, -1)
+                : parts.includes("projects") && !parts.includes("checkpoints")
+                  ? [...parts, "checkpoints"]
+                  : parts
+            ).map(
+              (k) =>
+                t("Remove " + k) +
+                (k === "backups"
+                  ? " · " + d.backups.count + " / " + d.backups.bytes + " B"
+                  : k === "projects"
+                    ? " · " + d.projects
+                    : k === "checkpoints"
+                      ? " · " + d.saves
+                      : ""),
+            );
+            if (
+              !(await ask(
+                selected.join(" · ") +
+                  "\n" +
+                  t("This cannot be undone. Continue?"),
+              ))
+            )
+              return;
+            if (
+              all &&
+              !(await ask(
+                t("Permanently remove all local saves, projects and settings?"),
+              ))
+            )
+              return;
+            await mutate("clear", { parts });
+            if (all || parts.includes("settings"))
+              localStorage.removeItem("inspection");
+            if (all || parts.includes("history"))
+              window.dispatchEvent(new Event("clear-chat"));
+            go("Home");
+            if (all || parts.includes("settings")) modal("welcome");
+          })
+        }
+      >
+        {t("Clear local data")}
+      </button>
+    </details>
   );
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect, type MouseEvent } from "react";
+import { useRef, useState, useEffect, type MouseEvent } from "react";
 import {
   Play,
   Star,
@@ -29,6 +29,9 @@ import {
   go,
   full,
   more,
+  findRows,
+  loadRows,
+  type RefRow,
   refresh,
   mutate,
   run,
@@ -44,6 +47,7 @@ import { type Save, type Project } from "./model";
 import { t } from "./locale";
 import { Line } from "./Capture";
 const availability = new Map<string, boolean>();
+const checkedAt = new Map<string, number>();
 function badge(s: Save) {
   return s.kind === "manual"
     ? t("Slot") + " " + String(s.slot).padStart(2, "0")
@@ -74,9 +78,16 @@ export function Menu({ s }: { s: Save }) {
     Export: () => modal("export", s),
     Trash: () => void run(() => saveAction(s, "Trash")),
   };
-  const [up, flip] = useState(false);
-  function toggle(e: MouseEvent) {
-    flip(e.clientY > window.innerHeight / 2);
+  const [placement, place] = useState({ up: false, room: 0 });
+  function toggle(e: MouseEvent<HTMLButtonElement>) {
+    const button = e.currentTarget;
+    const bounds = (
+      button.closest(".scroll, dialog") ?? document.documentElement
+    ).getBoundingClientRect();
+    const anchor = button.getBoundingClientRect();
+    const above = anchor.top - bounds.top;
+    const below = bounds.bottom - anchor.bottom;
+    place({ up: above > below, room: Math.max(above, below) - 8 });
     show(!open);
   }
   return (
@@ -93,7 +104,10 @@ export function Menu({ s }: { s: Save }) {
         <Ellipsis />
       </button>
       {open && (
-        <div className={"popover " + (up ? "up" : "")}>
+        <div
+          className={"popover " + (placement.up ? "up" : "")}
+          style={{ maxHeight: placement.room }}
+        >
           {Object.entries(actions).map(([label, fn]) => (
             <button
               key={label}
@@ -134,7 +148,9 @@ function Row({
 }) {
   const project = get().lib!.projects.find((p) => p.id === s.project);
   const d = s.details,
-    ready = availability.get(s.id + s.updated);
+    stale =
+      Date.now() - (checkedAt.get(s.id + s.updated) ?? Date.now()) > 300000,
+    ready = stale ? undefined : availability.get(s.id + s.updated);
   return (
     <article
       className={"entry row " + (s.id === selected ? "selected" : "")}
@@ -165,7 +181,7 @@ function Row({
             {d.name}
           </b>
           <small>
-            {project?.name} · {badge(s)}
+            <bdi>{project?.name}</bdi> · <bdi>{badge(s)}</bdi>
             {d.next || d.notes ? " / " + (d.next || d.notes) : ""}
           </small>
         </span>
@@ -183,6 +199,14 @@ function Row({
         </span>
         <small title={time(s.updated)}>{time(s.updated, true)}</small>
       </button>
+      {ready === undefined && (
+        <small
+          className="unknown"
+          title={t(stale ? "Stale result" : "Unknown")}
+        >
+          ○
+        </small>
+      )}
       {ready !== undefined && (
         <span
           title={t(ready ? "Ready" : "Needs attention")}
@@ -282,8 +306,10 @@ function Inspector({ s }: { s: Save }) {
             </div>
             <h2 dir="auto">{d.name}</h2>
             <p>
-              {get().lib!.projects.find((p) => p.id === s.project)?.name} ·{" "}
-              {time(s.updated)}
+              <bdi>
+                {get().lib!.projects.find((p) => p.id === s.project)?.name}
+              </bdi>{" "}
+              · <bdi>{time(s.updated)}</bdi>
             </p>
             {d.shot && (
               <img
@@ -483,6 +509,18 @@ export function Projects() {
   );
 }
 function Timeline() {
+  const [records, update] = useState<Save[]>([]);
+  useEffect(() => {
+    const lib = get().lib!;
+    if (!lib.capabilities) return;
+    void run(async () => {
+      const ids = Array.from(new Set(lib.events.map((e) => e.target)));
+      const all: Save[] = [];
+      for (let n = 0; n < ids.length; n += 80)
+        all.push(...(await loadRows(ids.slice(n, n + 80).map((k) => [k, 0]))));
+      update(all);
+    });
+  }, []);
   const { lib, project } = get(),
     today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -491,7 +529,9 @@ function Timeline() {
     <>
       {groups.map((group, n) => {
         const rows = lib!.events.flatMap((e) => {
-          const s = lib!.saves.find((s) => s.id === e.target);
+          const s =
+            records.find((s) => s.id === e.target) ??
+            lib!.saves.find((s) => s.id === e.target);
           if (!s || (project && s.project !== project)) return [];
           const date = new Date(e.time),
             diff = Math.round((+today - date.setHours(0, 0, 0, 0)) / 86400000);
@@ -543,87 +583,170 @@ export function LibraryPage() {
   const saves = visible(lib!);
   const [availabilityMode, filterAvailability] = useState("All"),
     [checking, checkingNow] = useState(false);
+  const home = page === "Home",
+    native = !!lib!.capabilities;
+  const [keys, indexRows] = useState<RefRow[]>([]),
+    [rows, display] = useState<Save[]>([]),
+    [progress, progressTo] = useState(0),
+    [loading, setLoading] = useState(false);
+  const cancel = useRef(0);
+  useEffect(() => {
+    if (!native) {
+      if (page === "Timeline" && lib!.saves.length < (lib!.total ?? 0))
+        void run(more);
+      return;
+    }
+    let alive = true;
+    availability.clear();
+    checkedAt.clear();
+    setLoading(true);
+    display([]);
+    indexRows([]);
+    extend(40);
+    filterAvailability("All");
+    checkingNow(false);
+    const timer = setTimeout(
+      () =>
+        run(async () => {
+          try {
+            const ids = await findRows({
+              page,
+              project,
+              query,
+              filter,
+              sort,
+              tag,
+            });
+            if (alive) indexRows(ids);
+          } finally {
+            if (alive) setLoading(false);
+          }
+        }),
+      query || tag ? 85 : 0,
+    );
+    return () => {
+      alive = false;
+      cancel.current++;
+      clearTimeout(timer);
+    };
+  }, [lib, page, project, query, filter, sort, tag]);
+  const filtered = keys.filter(
+    ([id, ts]) =>
+      availabilityMode === "All" ||
+      availability.get(id + ts) === (availabilityMode === "Ready"),
+  );
+  useEffect(() => {
+    if (!native) return;
+    let alive = true;
+    void run(async () => {
+      const next: Save[] =
+        rows.length <= limit &&
+        rows.every(
+          (s, n) => s.id === filtered[n]?.[0] && s.updated === filtered[n]?.[1],
+        )
+          ? [...rows]
+          : [];
+      for (let i = next.length; i < Math.min(filtered.length, limit); i += 40) {
+        if (!alive) return;
+        next.push(
+          ...(await loadRows(filtered.slice(i, Math.min(i + 40, limit)))),
+        );
+      }
+      if (alive) display(next);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [keys, limit, availabilityMode]);
   async function verify(mode: string) {
     if (mode === "All") {
       filterAvailability(mode);
       return;
     }
+    const token = ++cancel.current;
     checkingNow(true);
-    try {
-      for (const s of lib!.saves.filter(
-        (s) => !s.deleted && (!project || project === s.project),
-      )) {
-        const list = await api<{ ok: boolean }[]>("preview", { id: s.id });
-        availability.set(
-          s.id + s.updated,
-          list.every((i) => i.ok),
-        );
+    progressTo(0);
+    let n = 0,
+      done = 0;
+    const targets: RefRow[] = native
+      ? keys
+      : saves.map((s) => [s.id, s.updated]);
+    async function worker() {
+      while (token === cancel.current && n < targets.length) {
+        const [id, ts] = targets[n++];
+        try {
+          const checks = await api<{ ok: boolean }[]>("preview", { id });
+          if (token !== cancel.current) return;
+          checkedAt.set(id + ts, Date.now());
+          availability.set(
+            id + ts,
+            checks.length > 0 && checks.every((i) => i.ok),
+          );
+        } catch {
+          if (token !== cancel.current) return;
+          availability.delete(id + ts);
+        }
+        progressTo(++done);
       }
-      filterAvailability(mode);
+    }
+    try {
+      await Promise.all([worker(), worker()]);
+      if (token === cancel.current) {
+        extend(40);
+        filterAvailability(mode);
+      }
     } finally {
-      checkingNow(false);
+      if (token === cancel.current) checkingNow(false);
     }
   }
-  const home = page === "Home";
-  const fetchAll = !!(
-    query ||
-    tag ||
-    project ||
-    page === "Favorites" ||
-    page === "Recently Deleted" ||
-    page === "Timeline" ||
-    sort !== "Date" ||
-    filter !== "All types"
-  );
-  useEffect(() => {
-    if (fetchAll && lib!.saves.length < (lib!.total ?? 0)) void run(more);
-  }, [lib, fetchAll]);
   const selected = useApp((st) => st.selected);
   if (page === "Archived") return <Projects />;
   if (page === "Projects" && !query) return <Projects />;
   if (page === "Timeline" && !query) return <Timeline />;
-  const results = (
-    page === "Recently Deleted"
-      ? lib!.saves.filter((s) => s.deleted)
-      : p
-        ? lib!.saves.filter((s) => s.project === p.id && !s.deleted)
-        : saves
-  )
-    .filter(
-      (s) =>
-        (availabilityMode === "All" ||
-          availability.get(s.id + s.updated) ===
-            (availabilityMode === "Ready")) &&
-        (page !== "Favorites" || s.details.favorite) &&
-        (!tag || s.details.tags.toLowerCase().includes(tag.toLowerCase())) &&
-        (filter === "All types" ||
-          s.kind === filter ||
-          (filter === "Protected" && s.details.protected) ||
-          (filter === "Favorites" && s.details.favorite) ||
-          (filter === "Imported" && s.details.imported)) &&
-        [
-          s.details.name,
-          s.details.task,
-          s.details.next,
-          s.details.notes,
-          s.details.tags,
-          s.details.description,
-          ...s.items.map((i) => i.name),
-          lib!.projects.find((p) => p.id === s.project)?.name,
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes(query.toLowerCase()),
-    )
-    .sort(
-      (a, b) =>
-        Number(b.details.pinned) - Number(a.details.pinned) ||
-        (sort === "Name"
-          ? a.details.name.localeCompare(b.details.name)
-          : sort === "Slot"
-            ? a.slot - b.slot
-            : b.updated - a.updated),
-    );
+  const results = native
+    ? rows
+    : (page === "Recently Deleted"
+        ? lib!.saves.filter((s) => s.deleted)
+        : p
+          ? lib!.saves.filter((s) => s.project === p.id && !s.deleted)
+          : saves
+      )
+        .filter(
+          (s) =>
+            (availabilityMode === "All" ||
+              availability.get(s.id + s.updated) ===
+                (availabilityMode === "Ready")) &&
+            (page !== "Favorites" || s.details.favorite) &&
+            (!tag ||
+              s.details.tags.toLowerCase().includes(tag.toLowerCase())) &&
+            (filter === "All types" ||
+              s.kind === filter ||
+              (filter === "Protected" && s.details.protected) ||
+              (filter === "Favorites" && s.details.favorite) ||
+              (filter === "Imported" && s.details.imported)) &&
+            [
+              s.details.name,
+              s.details.task,
+              s.details.next,
+              s.details.notes,
+              s.details.tags,
+              s.details.description,
+              ...s.items.map((i) => i.name),
+              lib!.projects.find((p) => p.id === s.project)?.name,
+            ]
+              .join(" ")
+              .toLowerCase()
+              .includes(query.toLowerCase()),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.details.pinned) - Number(a.details.pinned) ||
+            (sort === "Name"
+              ? a.details.name.localeCompare(b.details.name)
+              : sort === "Slot"
+                ? a.slot - b.slot
+                : b.updated - a.updated),
+        );
   const slots =
     p &&
     !p.archived &&
@@ -643,7 +766,7 @@ export function LibraryPage() {
     (v) => checked.includes(v.id) && !v.details.protected,
   );
   return (
-    <div className="workbench">
+    <div className={home ? "workbench home" : "workbench"}>
       <section className="scroll stack grow collection">
         <div className="row wrap">
           <h2 className="grow row">
@@ -721,7 +844,8 @@ export function LibraryPage() {
                   </button>
                 ))}
             </div>
-            <div className="row">
+            <div className="row homeLabel">
+              <History />
               <small className="grow">{t("Recent checkpoints")}</small>
               <button onClick={() => go("All Checkpoints")}>
                 {t("All Checkpoints")}
@@ -827,6 +951,21 @@ export function LibraryPage() {
             </button>
           </div>
         )}
+        {loading && <Loading />}
+        {checking && (
+          <div className="row" role="status">
+            {progress} / {keys.length}
+            <button
+              onClick={() => {
+                cancel.current++;
+                checkingNow(false);
+                filterAvailability("All");
+              }}
+            >
+              {t("Cancel")}
+            </button>
+          </div>
+        )}
         <div className={list ? "rows" : "tiles"}>
           {results.slice(0, home ? 12 : limit).map((s) => (
             <Row
@@ -845,12 +984,15 @@ export function LibraryPage() {
           ))}
         </div>
         {!home &&
-          (results.length > limit || lib!.saves.length < (lib!.total ?? 0)) && (
+          (native
+            ? filtered.length > limit
+            : results.length > limit ||
+              lib!.saves.length < (lib!.total ?? 0)) && (
             <button
               className="surface"
               onClick={() =>
                 run(async () => {
-                  await more();
+                  if (!native) await more();
                   extend(limit + 40);
                 })
               }
@@ -873,7 +1015,7 @@ export function LibraryPage() {
             </button>
           ))}
         </div>
-        {!slots.length && !results.length && (
+        {!loading && !slots.length && !results.length && (
           <Empty title="No checkpoints found" action={() => newSave()} />
         )}
       </section>

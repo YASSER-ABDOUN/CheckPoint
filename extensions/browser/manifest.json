@@ -1,12 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Checkpoint — Browser companion",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "permissions": ["nativeMessaging", "storage"],
   "optional_permissions": ["tabs", "tabGroups"],
   "incognito": "not_allowed",
+  "background": { "service_worker": "launcher.js" },
   "action": {
-    "default_popup": "review.html",
     "default_title": "Review workspace tabs"
   }
 }

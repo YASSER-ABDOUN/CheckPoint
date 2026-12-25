@@ -53,8 +53,9 @@ type State = {
   error: string;
   busy: boolean;
   selected?: string;
+  assistant?: boolean;
   topic?: string;
-  report?: { id: string; codes: string[] };
+  report?: { id: string; codes: string[]; details?: object[] };
   section?: string;
   ask?: { message: string; resolve: (v: boolean) => void };
 };
@@ -72,6 +73,14 @@ export function api<T = void>(op: string, data: object = {}): Promise<T> {
   return invoke("request", { request: { op, ...data } });
 }
 const summaries = new WeakSet<Save>();
+export type RefRow = [string, number];
+export const findRows = (criteria: Record<string, string>) =>
+  api<RefRow[]>("query", { criteria });
+export async function loadRows(keys: RefRow[]) {
+  const rows = await api<Save[]>("selected", { ids: keys.map(([k]) => k) });
+  rows.forEach((r) => summaries.add(r));
+  return rows;
+}
 let revision = 0;
 export async function full(s: Save) {
   return summaries.has(s) ? api<Save>("full", { id: s.id }) : s;
@@ -124,6 +133,10 @@ export function travel(undo: boolean) {
 }
 let session = 0;
 export function go(page: Page, project = "", skip = false) {
+  if (page === "Assistant") {
+    set({ assistant: true, dialog: undefined });
+    return;
+  }
   session++;
   const here = get();
   if (!skip && (here.page !== page || here.project !== project)) {
@@ -210,17 +223,22 @@ async function capture(kind: "quick" | "auto", project: string) {
   }
   set({ busy: true });
   try {
-    const data = await api<{ items: Item[]; git: string; owned: number[] }>(
-      "scan",
-      {
-        project,
-      },
-    );
+    const data = await api<{
+      items: Item[];
+      git: string;
+      owned: number[];
+      custom?: number[];
+    }>("scan", {
+      project,
+    });
     const { git } = data;
-    const mode = p.scope || (kind === "quick" ? "workspace" : "project");
-    const items = selection(data.items, data.owned ?? [], mode).map(
-      (n) => data.items[n],
-    );
+    const mode = p.scope || "project";
+    const items = selection(
+      data.items,
+      data.owned ?? [],
+      mode,
+      data.custom,
+    ).map((n) => data.items[n]);
     if (!items.length) {
       toast("No matching resources");
       return;
@@ -228,7 +246,11 @@ async function capture(kind: "quick" | "auto", project: string) {
     const save = draft(project);
     save.kind = kind;
     save.items = items;
-    save.details.git = items.some((i) => i.kind === "code") ? git : "";
+    save.details.git =
+      items.some((i) => i.kind === "code") &&
+      data.items.every((i) => i.kind !== "code" || items.includes(i))
+        ? git
+        : "";
     save.details.name =
       (kind === "quick" ? "Quick save" : "Auto save") +
       " · " +
@@ -312,6 +334,7 @@ export async function saveAction(s: Save, op: string) {
       details: {
         ...s.details,
         name: s.details.name + " (2)",
+        shot: "",
         protected: false,
       },
     };

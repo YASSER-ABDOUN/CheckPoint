@@ -1,3 +1,7 @@
+# Checkpoint 0.3.0 verification
+
+Start with [current results](../TESTING_REPORT.md) and [regression inventory](../BUG_TRACKER.md). Use only disposable profiles and isolated fixture databases. See [development commands](development.md). New regression coverage includes protected long-note search and timing, pre-migration copy and OS checks, exact custom selection, retry backoff, screenshot rejection, backup file replacement, duplicate policies, scoped Git metadata and explicit assistant context. The following 0.2.0 tests are historical evidence.
+
 # Checkpoint 0.2.0 verification
 
 Windows 10 x64, 24 December 2026. All tests used disposable data. Run the commands in [development](development.md).

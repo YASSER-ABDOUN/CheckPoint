@@ -1,10 +1,37 @@
 use crate::model::*;
 use aes_gcm::{
-    aead::{rand_core::RngCore, Aead, OsRng},
+    aead::{rand_core::RngCore, AeadInPlace, OsRng},
     Aes256Gcm, KeyInit, Nonce,
 };
 use serde::{de::DeserializeOwned, Serialize};
+#[cfg(windows)]
 use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
+#[cfg(not(windows))]
+fn protect(data: &[u8], encrypt: bool) -> Res<Vec<u8>> {
+    check(data.len() <= 32 * 1024 * 1024, "Record too large")?;
+    #[cfg(test)]
+    let key = [41u8; 32];
+    #[cfg(not(test))]
+    let key = crate::platform::secret()?;
+    let cipher = Aes256Gcm::new((&key).into());
+    let mut buf = data.to_vec();
+    if encrypt {
+        let mut nonce = [0u8; 12];
+        OsRng.fill_bytes(&mut nonce);
+        cipher
+            .encrypt_in_place((&nonce).into(), b"checkpoint-local-1", &mut buf)
+            .map_err(|_| "Protection failed")?;
+        buf.extend_from_slice(&nonce)
+    } else {
+        check(buf.len() >= 28, "Damaged data")?;
+        let nonce = buf.split_off(buf.len() - 12);
+        cipher
+            .decrypt_in_place(Nonce::from_slice(&nonce), b"checkpoint-local-1", &mut buf)
+            .map_err(|_| "Unlock the system keyring or restore your local key")?;
+    }
+    Ok(buf)
+}
+#[cfg(windows)]
 fn protect(data: &[u8], encrypt: bool) -> Res<Vec<u8>> {
     use std::ptr::{null, null_mut};
     check(data.len() <= 32 * 1024 * 1024, "Record too large")?;
@@ -64,7 +91,11 @@ pub fn portable(mut data: Vec<u8>, pass: &str, encrypt: bool) -> Res<Vec<u8>> {
         "Use a passphrase of 12–512 bytes",
     )?;
     check(
-        data.len() + if encrypt { 55 } else { 0 } <= 128 * 1024 * 1024,
+        if encrypt {
+            fits(data.len(), ARCHIVE)
+        } else {
+            data.len() <= ARCHIVE
+        },
         "File too large",
     )?;
     let mut header = [0u8; 39];
@@ -87,21 +118,25 @@ pub fn portable(mut data: Vec<u8>, pass: &str, encrypt: bool) -> Res<Vec<u8>> {
     key.fill(0);
     let nonce = Nonce::from_slice(&header[27..]);
     if encrypt {
-        let mut result = header.to_vec();
-        result.extend(
-            cipher
-                .encrypt(nonce, data.as_slice())
-                .map_err(|_| "Export failed")?,
-        );
-        Ok(result)
+        cipher
+            .encrypt_in_place(nonce, &[], &mut data)
+            .map_err(|_| "Export failed")?;
+        data.splice(..0, header);
     } else {
         cipher
-            .decrypt(nonce, data.as_slice())
-            .map_err(|_| "Wrong password or damaged checkpoint".into())
+            .decrypt_in_place(nonce, &[], &mut data)
+            .map_err(|_| "Wrong password or damaged checkpoint")?;
     }
+    Ok(data)
 }
+pub const ARCHIVE: usize = 128 * 1024 * 1024;
+pub const OVERHEAD: usize = 55;
+pub fn fits(bytes: usize, limit: usize) -> bool {
+    bytes.checked_add(OVERHEAD).is_some_and(|v| v <= limit)
+}
+pub const SINGLE: usize = 16 * 1024 * 1024;
 pub fn import(data: Vec<u8>, pass: &str) -> Res<Save> {
-    check(data.len() <= 16 * 1024 * 1024, "File too large")?;
+    check(data.len() <= SINGLE, "File too large")?;
     let mut s: Save =
         serde_json::from_slice(&portable(data, pass, false)?).map_err(|_| "Invalid checkpoint")?;
     s.id = id();

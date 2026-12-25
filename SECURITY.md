@@ -8,6 +8,12 @@ The bundled Tauri frontend sends typed commands. Restore requests identify store
 
 Browser manifests restrict allowed origins. The native host also checks the stored browser origin and profile syntax. The profile ID is a routing identifier. A same-user program can imitate these integrations, including the local VS Code protocol. Never run an untrusted build or extension. No native HTTP listener is installed.
 
-The assistant uses plain text. Cloud keys enter through native Windows UI, stay outside the renderer and are stored as a separate protected file. Only a short-lived approved body can use fixed endpoints. WinHTTP redirects are disabled. No workspace, names, terminal content, notes, screenshots or API key are automatically included in user prompts. A user can still manually paste sensitive data. Keep offline mode for confidential environments.
+The assistant uses plain text. Cloud keys enter through native Windows UI, stay outside the renderer and are stored as a separate protected file. Only a short-lived approved body can use fixed endpoints. The HTTP client rejects redirects and ignores proxy environment variables. Local discovery calls only the fixed loopback model list after a user action. No workspace, names, terminal content, notes, screenshots or API key are automatically included in user prompts. A user can still manually paste sensitive data. Keep offline mode for confidential environments.
 
 Before distribution, review dependencies and licensing, sign binaries through a protected signing service, timestamp and verify Authenticode on both the executable and installer, and publish checksums from a trusted build. Keep signing keys out of source and artifacts. Any future updater requires authenticated metadata, verified signed packages and rollback protection.
+
+## 0.3.0 native boundary
+
+Windows keeps existing DPAPI records. On Linux and macOS a system secret protects authenticated local records. A locked or missing key store may prevent local reads. Never replace a lost key with a passphrase derived from the account name or copy a raw library across accounts. Preserve the original key store when upgrading. Treat installed local desktop entries, file handlers and application bundles as trusted software. The Unix desktop integrations still require native review, including launcher changes and keyring recovery.
+
+Transfers use profile-bound mailboxes and explicit item claims. An interrupted claim stays unconfirmed. A model approval authorizes a single preview body for two minutes. Model replies render as text. Never include private material in an issue or share a database as a bug report. The [release checks](TESTING_REPORT.md) include dependency warnings to review.

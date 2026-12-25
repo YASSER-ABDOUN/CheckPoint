@@ -43,7 +43,8 @@ import {
   run,
   pages,
   travel,
-  more,
+  findRows,
+  loadRows,
   toast,
   mutate,
   api,
@@ -61,6 +62,7 @@ import logo from "./assets/logo.svg";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "./style.css";
+import "./material.css";
 const links = [
   House,
   Layers,
@@ -181,7 +183,7 @@ function Sidebar() {
             <button onClick={() => setMenu("")}>{t("Close")}</button>
           </div>
         )}
-        {[pages[6], pages[11], pages[7], pages[8]].map(link)}
+        {[pages[6], pages[7], pages[8]].map(link)}
         <button
           className="privacy"
           title={t("Privacy")}
@@ -204,8 +206,26 @@ function Palette() {
   const [q, search] = useState("");
   const lib = useApp((s) => s.lib)!;
   const [idx, index] = useState(0);
+  const [hits, update] = useState(lib.saves);
   useEffect(() => {
-    if (q && lib.saves.length < (lib.total ?? 0)) void run(more);
+    if (!lib.capabilities || !q) {
+      update(visible(lib));
+      return;
+    }
+    let alive = true;
+    const timer = setTimeout(
+      () =>
+        run(async () => {
+          const keys = await findRows({ query: q });
+          const rows = await loadRows(keys.slice(0, 40));
+          if (alive) update(rows);
+        }),
+      200,
+    );
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
   }, [lib, q]);
   const rows = [
     ...lib.projects.map((p) => ({
@@ -261,7 +281,7 @@ function Palette() {
       }),
     ),
     ...pages.map((name) => ({ name: t(name), fn: () => go(name) })),
-    ...visible(lib).map((s) => ({
+    ...hits.map((s) => ({
       name:
         s.details.name +
         " · " +
@@ -354,8 +374,14 @@ function App() {
     const keys = (e: KeyboardEvent) => {
       const { lib, dialog } = get();
       if (!lib || dialog || e.repeat) return;
+      if (keyName(e) === (lib.prefs.assistantKey ?? "Ctrl+Shift+A")) {
+        e.preventDefault();
+        set({ assistant: !get().assistant });
+        return;
+      }
       if (e.key === "Escape") {
-        set({ query: "" });
+        if (get().assistant) set({ assistant: false });
+        else set({ query: "" });
         return;
       }
       const n = lib.prefs.shortcuts.indexOf(keyName(e));
@@ -384,10 +410,27 @@ function App() {
     const root = document.documentElement;
     root.dir = direction(p.lang);
     root.lang = p.lang;
-    root.dataset.theme = p.theme;
+    root.dataset.theme =
+      p.theme === "Solid Dark"
+        ? "dark"
+        : p.theme === "Solid Light"
+          ? "light"
+          : p.theme;
+    root.dataset.material =
+      p.theme.startsWith("Solid") || p.material === false || p.performance
+        ? "solid"
+        : "glass";
+    root.style.setProperty("--opacity", (p.opacity ?? 84) + "%");
+    const blur = p.blur ?? 20;
+    const radius =
+      navigator.hardwareConcurrency <= 2 ? Math.min(blur, 8) : blur;
+    root.style.setProperty("--blur", radius + "px");
+    // Prevent underlying text from showing through floating controls at low blur.
+    root.style.setProperty("--overlay-min", radius < 6 ? "97%" : "75%");
+    root.style.fontSize = (14 * (p.zoom ?? 100)) / 100 + "px";
     root.className = [
       p.compact ? "compact" : "",
-      p.reduced ? "reduced" : "",
+      p.reduced || p.performance ? "reduced" : "",
     ].join(" ");
     root.style.setProperty(
       "--choice",
@@ -471,9 +514,7 @@ function App() {
         </header>
         <div className="scroll grow" key={page + project}>
           <div className="content stack">
-            {page === "Assistant" ? (
-              <Assistant />
-            ) : page === "Diagnostics" ? (
+            {page === "Diagnostics" ? (
               <Diagnostics />
             ) : pages.indexOf(page) >= 6 && page !== "Archived" ? (
               <Settings key={page + (get().section ?? "")} />
@@ -483,6 +524,7 @@ function App() {
           </div>
         </div>
       </main>
+      <Assistant />
       <Dialogs />
       <Confirmation />
       {error && !dialog && (

@@ -4,7 +4,13 @@ import { api, go, useApp, set, run, mutate, ask, toast, modal } from "./store";
 import { Field, Toggle, time } from "./common";
 import { t } from "./locale";
 import { edition, articles, retrieve } from "./knowledge";
-type Connection = { name: string; seen: number; registered: boolean };
+type Connection = {
+  expires: number;
+  delivered: number;
+  name: string;
+  seen: number;
+  registered: boolean;
+};
 type Info = {
   integrations: Connection[];
   healthy: boolean;
@@ -35,7 +41,30 @@ export function Connections({
       {list.map((i) => (
         <p key={i.name}>
           {i.name} · {t(i.registered ? "Registered" : "Unregistered")} ·{" "}
-          {i.seen ? time(i.seen, true) : t("No handshake")}
+          {i.seen ? time(i.seen, true) : t("No handshake")} ·{" "}
+          {t(
+            !i.registered
+              ? "Requires setup"
+              : Date.now() - i.seen < 900000
+                ? "Connected"
+                : "Disconnected",
+          )}
+          {i.expires > 0 && (
+            <small>
+              {i.expires < Date.now()
+                ? t("Transfer expired")
+                : t(
+                    i.delivered
+                      ? "Transfer available"
+                      : "Waiting for companion",
+                  ) +
+                  " · " +
+                  t("Transfer expires in") +
+                  " " +
+                  Math.ceil((i.expires - Date.now()) / 60000) +
+                  " min"}
+            </small>
+          )}
         </p>
       ))}
       <div className="row wrap">
@@ -245,173 +274,454 @@ export function Diagnostics() {
     </>
   );
 }
-type Ticket = { token: string; body: string; provider: string };
-let history: string[] = [];
+
+type Ticket = {
+  token: string;
+  body: string;
+  provider: string;
+  question: string;
+  seq: number;
+};
+type Pair = { question: string; response: string };
+import {
+  ArrowUp,
+  Copy,
+  Minus,
+  Maximize2,
+  Settings,
+  Square,
+  Plus,
+  X,
+  History,
+} from "lucide-react";
 export function Assistant() {
-  const { lib, topic, report } = useApp(),
+  const { assistant: open, lib, topic, report, dialog } = useApp(),
     p = lib!.prefs;
-  const [q, change] = useState(
-      topic === "Test connection" ? "Test connection" : topic || "",
-    ),
-    [ticket, review] = useState<Ticket>(),
-    [answer, reply] = useState(""),
+  const [q, write] = useState(""),
+    [ticket, show] = useState<Ticket>(),
+    [chat, append] = useState<Pair[]>([]),
+    [past, archive] = useState<Pair[][]>([]),
+    [expanded, expand] = useState(false),
     [busy, wait] = useState(false),
+    [status, notify] = useState(""),
+    [draft, stream] = useState(""),
     [attach, share] = useState(false),
-    [chat, remember] = useState(p.history ? history : []);
-  const active = useRef("");
-  const model = p.ai && p.ai !== "offline" && !p.privacy;
-  const hits = retrieve(q);
-  const diag = JSON.stringify({
-    version: edition,
-    restore: report?.codes.slice(0, 20) ?? [],
-  });
+    [context, include] = useState(false),
+    [length, limit] = useState(3),
+    [history, browse] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null),
+    button = useRef<HTMLButtonElement>(null),
+    body = useRef<HTMLDivElement>(null),
+    active = useRef(""),
+    sequence = useRef(0),
+    locked = useRef(false);
+  const provider = p.privacy ? "offline" : p.ai || "offline",
+    offline = provider === "offline",
+    hits = retrieve(q);
+  const diag = JSON.stringify(
+    {
+      version: edition,
+      capabilities: lib!.capabilities,
+      restore:
+        report?.details?.slice(0, 15) ??
+        report?.codes.filter((c) => /^CP-\d+$/.test(c)).slice(0, 15),
+    },
+    null,
+    2,
+  );
+  function invalidate() {
+    sequence.current++;
+    show(undefined);
+  }
+  function change(value: string) {
+    invalidate();
+    write(value);
+    notify("");
+  }
+  function stop() {
+    invalidate();
+    active.current = "";
+    locked.current = false;
+    wait(false);
+    stream("");
+    notify("Cancelled");
+    void api("stopAnswer").catch(() => undefined);
+  }
+  function minimize() {
+    set({ assistant: false });
+    button.current?.focus();
+  }
+  function fresh(clear = false) {
+    if (locked.current) stop();
+    if (clear) archive([]);
+    else if (p.history && chat.length) archive([chat, ...past].slice(0, 8));
+    append([]);
+    browse(false);
+    change("");
+    include(false);
+    share(false);
+  }
   useEffect(() => {
-    if (!p.history) history = [];
+    const clear = () => fresh(true);
+    window.addEventListener("clear-chat", clear);
+    return () => window.removeEventListener("clear-chat", clear);
+  }, [chat, past, p.history]);
+  useEffect(() => {
+    if (!p.history) archive([]);
+  }, [p.history]);
+  useEffect(() => {
+    if (locked.current) stop();
+    invalidate();
+    share(false);
+    include(false);
+    notify("");
+  }, [provider, p.model, p.privacy]);
+  useEffect(() => {
+    if (open && !dialog) {
+      if (topic && !locked.current) {
+        change(topic);
+        set({ topic: undefined });
+      }
+      input.current?.focus();
+    }
+  }, [open, topic, dialog]);
+  useEffect(() => {
     const off = listen<{ token: string; delta: string }>("answer", (e) => {
       if (active.current === e.payload.token)
-        reply((old) => old + e.payload.delta);
+        stream((v) => v + e.payload.delta);
     });
     return () => {
       void off.then((f) => f());
-      if (active.current) void api("stopAnswer");
     };
   }, []);
-  async function prepare() {
-    const text = [
-      q,
-      ...hits.slice(0, 2).map((a) => a.body(p.lang)),
-      attach ? diag : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-    review(await api<Ticket>("prepare", { text }));
+  useEffect(() => {
+    if (body.current && (draft || chat.length || ticket))
+      body.current.scrollTop = body.current.scrollHeight;
+  }, [draft, chat, ticket]);
+  function record(question: string, response: string) {
+    append((old) => [...old, { question, response }].slice(-20));
+    write("");
+    share(false);
+    stream("");
+    show(undefined);
   }
-  async function send() {
-    if (!ticket) return;
-    active.current = ticket.token;
+  async function submit() {
+    if (!q.trim() || locked.current) return;
+    const question = q.trim();
+    if (offline) {
+      record(
+        question,
+        hits.length
+          ? t(hits[0].title) + "\n" + hits[0].body(p.lang)
+          : t("No article"),
+      );
+      return;
+    }
+    if (
+      ticket &&
+      (ticket.seq !== sequence.current || ticket.question !== question)
+    )
+      return;
+    const seq = ++sequence.current;
+    locked.current = true;
     wait(true);
-    reply("");
-    review(undefined);
+    notify("");
     try {
-      const result = await api<string>("sendQuestion", { token: ticket.token });
-      if (active.current !== ticket.token) return;
-      reply(result);
-      if (p.history) {
-        history = [q + "\n" + result, ...chat].slice(0, 10);
-        remember(history);
+      if (!ticket) {
+        const text = [
+          context ? JSON.stringify(chat.slice(-length)).slice(-3000) : "",
+          ...hits.slice(0, 2).map((a) => a.body(p.lang)),
+          attach ? diag : "",
+          question,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        const result = await api<Ticket>("prepare", { text });
+        if (sequence.current === seq) show({ ...result, question, seq });
+      } else {
+        active.current = ticket.token;
+        show(undefined);
+        stream("");
+        const response = await api<string>("sendQuestion", {
+          token: ticket.token,
+        });
+        if (sequence.current === seq) {
+          record(question, response);
+          notify("Connected");
+        }
       }
     } catch (e) {
-      if (active.current) reply(t(String(e)));
+      if (sequence.current === seq) notify(String(e));
     } finally {
-      active.current = "";
-      wait(false);
+      if (sequence.current === seq) {
+        active.current = "";
+        locked.current = false;
+        wait(false);
+      }
     }
   }
-  function reset(v: string) {
-    change(v);
-    review(undefined);
-    reply("");
+  function edit(value: string) {
+    if (locked.current && !active.current) {
+      locked.current = false;
+      wait(false);
+    }
+    change(value);
   }
+  const editOptions = (v: boolean, change: (v: boolean) => void) => {
+    invalidate();
+    change(v);
+  };
   return (
-    <div className="stack helpdesk">
-      <div className="row wrap">
-        <h2 className="grow">Checkpoint Assistant</h2>
-        <button onClick={() => navigate("AI Assistant")}>
-          {t("Settings")}
-        </button>
-        <button onClick={() => go("Diagnostics")}>{t("Diagnostics")}</button>
-      </div>
-      <p>
-        {t("offline")} · {edition}
-        {model ? " / " + p.ai + " · " + p.model : ""}
-      </p>
-      <input
-        autoFocus
-        aria-label={t("Search")}
-        placeholder={t("Ask about Checkpoint")}
-        value={q}
-        disabled={busy}
-        onChange={(e) => reset(e.target.value)}
-      />
-      {model && (
-        <>
-          <Toggle
-            label="Attach report"
-            on={attach}
-            change={(v) => {
-              review(undefined);
-              share(v);
-            }}
-          />
-          {attach && <pre>{diag}</pre>}
-          {busy ? (
+    <>
+      <button
+        ref={button}
+        hidden={!!dialog}
+        className={"assistantToggle" + (busy ? " busy" : "")}
+        title={t("Assistant") + " · " + (p.assistantKey ?? "Ctrl+Shift+A")}
+        aria-label={t("Assistant")}
+        aria-expanded={!!open}
+        aria-controls="assistant"
+        onClick={() => (open ? minimize() : set({ assistant: true }))}
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 28 28"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="m13 3-9 5v11l10 6 10-6v-6M4 8l10 6 4-2m-4 2v11M22 2v7m-3.5-3.5h7" />
+          <path d="m8 14 2 1" />
+        </svg>
+      </button>
+      <section
+        hidden={!open || !!dialog}
+        id="assistant"
+        aria-label={t("Assistant")}
+        className={"stack helpdesk" + (expanded ? " expanded" : "")}
+      >
+        <div className="chatHeader stack">
+          <div className="row">
+            <strong className="grow">Checkpoint · {t("Assistant")}</strong>
+            <button title={t("New conversation")} onClick={() => fresh()}>
+              <Plus />
+            </button>
             <button
+              title={t("Session history")}
+              onClick={() => browse(!history)}
+            >
+              <History />
+            </button>
+            <button
+              title={t("Settings")}
               onClick={() => {
-                active.current = "";
-                void run(() => api("stopAnswer"));
-                reply(t("Cancelled"));
+                minimize();
+                navigate("AI Assistant");
               }}
             >
-              {t("Cancel")}
+              <Settings />
             </button>
-          ) : ticket ? (
-            <div className="stack panel">
+            <button title={t("Collapse")} onClick={minimize}>
+              <Minus />
+            </button>
+            <button title={t("Expand")} onClick={() => expand(!expanded)}>
+              <Maximize2 />
+            </button>
+            <button
+              title={t("Close")}
+              onClick={() => {
+                if (busy) stop();
+                invalidate();
+                minimize();
+              }}
+            >
+              <X />
+            </button>
+          </div>
+          <small>
+            {offline ? "Checkpoint" : provider + " · " + p.model} ·{" "}
+            {t(
+              busy
+                ? "Working…"
+                : status || (offline ? "offline" : "Not tested"),
+            )}
+          </small>
+        </div>
+        <div className="conversation scroll grow" ref={body}>
+          {history && (
+            <div className="stack">
+              <b>{t("Session history")}</b>
+              {past.map((c, n) => (
+                <button
+                  key={n}
+                  disabled={busy}
+                  onClick={() => {
+                    fresh();
+                    append(c);
+                  }}
+                >
+                  {c[0].question.slice(0, 50)}
+                </button>
+              ))}
+              <button className="danger" onClick={() => fresh(true)}>
+                {t("Clear history")}
+              </button>
+            </div>
+          )}
+          {chat.map((pair, n) => (
+            <div key={n} className="stack">
+              <div className="question" dir="auto">
+                {pair.question}
+              </div>
+              <div className="response" dir="auto">
+                {pair.response}
+              </div>
+              <button
+                title={t("Copy")}
+                onClick={() =>
+                  run(async () => {
+                    await navigator.clipboard.writeText(pair.response);
+                    toast("Done");
+                  })
+                }
+              >
+                <Copy />
+                {t("Copy")}
+              </button>
+            </div>
+          ))}
+          {busy && (
+            <div className="response" aria-live="polite" dir="auto">
+              {draft || t("Working…")}
+            </div>
+          )}
+          {!ticket && !busy && (q || !chat.length) && (
+            <>
+              <small>
+                {t("Documentation search")} · {edition}
+              </small>
+              {!hits.length && <p>{t("No article")}</p>}
+              {(hits.length ? hits : articles).slice(0, 6).map((a, n) => (
+                <details key={a.title} className="topic" open={!!q && n === 0}>
+                  <summary>{t(a.title)}</summary>
+                  <p>{a.body(p.lang)}</p>
+                  <div className="row">
+                    <button
+                      className="link"
+                      onClick={() => {
+                        minimize();
+                        navigate(a.section);
+                      }}
+                    >
+                      {t(a.section)}
+                    </button>
+                    <button onClick={() => change(t(a.title))}>
+                      {t("Ask Assistant")}
+                    </button>
+                  </div>
+                </details>
+              ))}
+            </>
+          )}
+          {!offline && !ticket && !busy && (
+            <>
+              <Toggle
+                label="Attach report"
+                on={attach}
+                change={(v) => editOptions(v, share)}
+              />
+              {attach && <pre>{diag}</pre>}
+              {chat.length > 0 && (
+                <Toggle
+                  label="Share context"
+                  on={context}
+                  change={(v) => editOptions(v, include)}
+                />
+              )}
+              {context && (
+                <label>
+                  {t("Previous turns")}
+                  <input
+                    type="number"
+                    min="1"
+                    max="6"
+                    value={length}
+                    onChange={(e) => {
+                      invalidate();
+                      limit(Math.min(6, Math.max(1, +e.target.value)));
+                    }}
+                  />
+                </label>
+              )}
+            </>
+          )}
+          {ticket && (
+            <div className="stack">
               <b>
                 {ticket.provider} · {t("Review help")}
               </b>
-              <pre>{ticket.body}</pre>
-              <div className="row">
-                <button className="primary" onClick={() => run(send)}>
-                  {t("Send approved request")}
-                </button>
-                <button onClick={() => review(undefined)}>{t("Cancel")}</button>
-              </div>
+              <pre dir="ltr">{ticket.body}</pre>
+              <button onClick={invalidate}>{t("Cancel")}</button>
             </div>
-          ) : (
-            <button
-              className="surface"
-              disabled={!q.trim()}
-              onClick={() => run(prepare)}
-            >
-              {t("Review request")} · {p.ai}
-            </button>
           )}
-          {answer && (
-            <p dir="auto" className="pre panel">
-              {answer}
-            </p>
-          )}
-        </>
-      )}
-      {chat.length > 0 && (
-        <details>
-          <summary>{t("Session history")}</summary>
-          <button
-            onClick={() => {
-              history = [];
-              remember([]);
-              reply("");
+        </div>
+        <div className="composer stack">
+          <textarea
+            ref={input}
+            rows={2}
+            aria-label={t("Ask about Checkpoint")}
+            placeholder={t("Ask about Checkpoint")}
+            value={q}
+            disabled={busy && !!active.current}
+            maxLength={1500}
+            onChange={(e) => edit(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                void submit();
+              }
             }}
-          >
-            {t("Clear history")}
-          </button>
-          {chat.map((entry, i) => (
-            <p key={i} dir="auto" className="pre">
-              {entry}
-            </p>
-          ))}
-        </details>
-      )}
-      {!hits.length && <p>{t("No article")}</p>}
-      {(hits.length ? hits : articles).map((a, n) => (
-        <details className="topic" key={a.title} open={n === 0}>
-          <summary>{t(a.title)}</summary>
-          <p>{a.body(p.lang)}</p>
-          <button className="start link" onClick={() => navigate(a.section)}>
-            {t(a.section)}
-          </button>
-        </details>
-      ))}
-    </div>
+          />
+          <div className="row">
+            <small className="grow">
+              {t(
+                p.privacy
+                  ? "Privacy mode"
+                  : offline
+                    ? "Local only"
+                    : "Review required",
+              )}
+            </small>
+            {busy ? (
+              <button className="surface" onClick={stop}>
+                <Square />
+                {t("Cancel")}
+              </button>
+            ) : (
+              <button
+                className="primary"
+                disabled={!q.trim()}
+                onClick={() => void submit()}
+              >
+                {t(
+                  offline
+                    ? "Search"
+                    : ticket
+                      ? "Send approved request"
+                      : "Review request",
+                )}
+                <ArrowUp />
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+    </>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import {
   AppWindow,
   Folder,
@@ -30,7 +30,7 @@ export const types = {
 export function SymbolIcon({ p }: { p: Project }) {
   const Icon = icons[p.icon as keyof typeof icons] || Layers;
   return (
-    <span className="symbol" style={{ color: p.color }}>
+    <span className="symbol" style={{ "--project": p.color } as CSSProperties}>
       <Icon size={17} />
     </span>
   );

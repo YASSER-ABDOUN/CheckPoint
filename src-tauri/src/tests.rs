@@ -145,7 +145,9 @@ fn privacy() {
         clean_url("https://example.org/home?a=key#x").unwrap(),
         "https://example.org/home"
     );
+    #[cfg(windows)]
     assert!(!platform::allowed("KeePass.exe"));
+    #[cfg(windows)]
     assert!(platform::local(r"\\host\share").is_none());
     let prefs = Prefs {
         exclude: vec!["secret".into()],
@@ -240,21 +242,36 @@ fn benchmark_library() -> Res<()> {
     );
     assert_eq!(first.saves.len(), 40);
     assert_eq!(first.total, 1000);
+    let criteria: crate::catalog::Query =
+        serde_json::from_value(serde_json::json!({"query":"Session 99-10"})).unwrap();
+    let search = std::time::Instant::now();
+    let matches = db.query(criteria)?;
+    println!(
+        "Protected full-library search {:?}, {} matches",
+        search.elapsed(),
+        matches.len()
+    );
+    assert_eq!(matches.len(), 1);
+    let q: crate::catalog::Query =
+        serde_json::from_value(serde_json::json!({"query":"Session 88-10"})).unwrap();
+    let warm = std::time::Instant::now();
+    assert_eq!(db.query(q)?.len(), 1);
+    println!("Warm protected search {:?}", warm.elapsed());
     Ok(())
 }
 
 #[test]
 fn scope_and_url_modes() {
     let p = Project {
-        path: r"C:\work".into(),
+        path: r"/work".into(),
         apps: vec!["brave.exe".into()],
         domains: vec!["example.test".into()],
         ..Default::default()
     };
     for (kind, path, owns) in [
-        ("folder", r"C:\work\notes", true),
-        ("folder", r"C:\work2", false),
-        ("folder", r"C:\work\..\private", false),
+        ("folder", r"/work/notes", true),
+        ("folder", r"/work2", false),
+        ("folder", r"/work/../private", false),
         ("tab", "https://docs.example.test/", true),
         ("tab", "https://evil-example.test/", false),
     ] {
@@ -355,4 +372,94 @@ fn concurrent_project_jobs() -> Res<()> {
     }
     assert_eq!(db.ids()?.len(), 3);
     Ok(())
+}
+#[test]
+fn urls_v3() {
+    let rows: Vec<(String, String, bool)> =
+        serde_json::from_str(include_str!("../../tests/urls.json")).unwrap();
+    for (val, mode, ok) in rows {
+        assert_eq!(sanitize_url(&val, &mode).is_some(), ok, "{val}");
+    }
+}
+#[test]
+fn scope_v3() -> Res<()> {
+    let db = Db::open(std::path::Path::new(":memory:"))?;
+    let mut p = db.projects()?.remove(0);
+    assert_eq!(p.scope, "project");
+    assert!(!p.reusable());
+    let s = Save {
+        project: p.id.clone(),
+        kind: "manual".into(),
+        ..Default::default()
+    };
+    assert!(crate::commands::check_capture(&db, &s).is_err());
+    p.scope = "custom".into();
+    p.refs.push("app-key".into());
+    assert!(p.reusable());
+    let i = Item {
+        kind: "app".into(),
+        key: "app-key".into(),
+        ..Default::default()
+    };
+    assert!(p.includes(&i, "custom"));
+    Ok(())
+}
+
+#[test]
+fn migration_v2_backup_and_private_default() -> Res<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("db.sqlite");
+    let c = rusqlite::Connection::open(&file).unwrap();
+    c.execute_batch(include_str!("../migrations/001.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/002.sql"))
+        .unwrap();
+    let p = Project {
+        id: "legacy".into(),
+        name: "private".into(),
+        slots: 10,
+        auto: 5,
+        ..Default::default()
+    };
+    let mut old = serde_json::to_value(&p).unwrap();
+    old.as_object_mut().unwrap().remove("refs");
+    c.execute(
+        "INSERT INTO projects VALUES('legacy',?)",
+        [security::seal(&old)?],
+    )
+    .unwrap();
+    drop(c);
+    let db = Db::open(&file)?;
+    let changed = db.find("legacy")?;
+    assert_eq!(changed.scope, "project");
+    assert!(!changed.reusable());
+    assert_eq!(changed.auto, 5);
+    let backup = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().contains("before-v3"))
+        .unwrap();
+    let old = Db(rusqlite::Connection::open(backup.path()).unwrap());
+    assert!(old.find("legacy")?.scope.is_empty());
+    Ok(())
+}
+#[test]
+fn size_boundary() {
+    for max in [security::SINGLE, security::ARCHIVE] {
+        assert!(security::fits(max - security::OVERHEAD, max));
+        assert!(!security::fits(max - security::OVERHEAD + 1, max));
+        assert!(!security::fits(usize::MAX, max));
+    }
+}
+
+#[test]
+fn foreign_marker_fails_before_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("foreign.sqlite");
+    let c = rusqlite::Connection::open(&p).unwrap();
+    c.execute_batch("PRAGMA user_version=2;PRAGMA application_id=123;")
+        .unwrap();
+    drop(c);
+    assert!(Db::open(&p).is_err());
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
 }

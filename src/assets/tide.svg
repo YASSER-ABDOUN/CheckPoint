@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2=".72">
+      <stop stop-color="#1aada4"/>
+      <stop offset=".28" stop-color="#10496b"/>
+      <stop offset=".56" stop-color="#0a1838"/>
+      <stop offset="1" stop-color="#5297b5"/>
+    </linearGradient>
+    <linearGradient id="crest" x1=".3" y1="0" x2=".56" y2="1">
+      <stop stop-color="#183d65"/>
+      <stop offset=".38" stop-color="#11627d"/>
+      <stop offset="1" stop-color="#61e1c8"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".27" y1=".09" x2=".51" y2=".94">
+      <stop stop-color="#85e1dd"/>
+      <stop offset=".4" stop-color="#397ec1"/>
+      <stop offset=".74" stop-color="#213666"/>
+      <stop offset="1" stop-color="#17264e"/>
+    </linearGradient>
+    <linearGradient id="shelf" x1=".69" y1=".9" x2=".26" y2=".2">
+      <stop stop-color="#13223b"/>
+      <stop offset=".33" stop-color="#164c72"/>
+      <stop offset=".6" stop-color="#148e9f"/>
+      <stop offset=".81" stop-color="#76e6d3"/>
+    </linearGradient>
+    <linearGradient id="sea" x1=".94" y1=".92" x2=".12" y2=".42">
+      <stop stop-color="#326c96"/>
+      <stop offset=".48" stop-color="#183257"/>
+      <stop offset=".77" stop-color="#155470"/>
+      <stop offset="1" stop-color="#14888c"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H1600V1000H0Z"/>
+  <path fill="url(#crest)" d="M-10 -10H920C735 420 313 142 -10 490Z"/>
+  <path fill="url(#fold)" d="M-10 606C407 182 926 664 1220 -10H1610V1010H-10Z"/>
+  <path fill="url(#shelf)" d="M60 1010C392 411 1286 656 1610 8V1010Z"/>
+  <path fill="#c0ffff" opacity=".44" d="M60 1010C392 411 1286 656 1610 8C1279 694 426 424 60 1010Z"/>
+  <path fill="url(#sea)" d="M-10 708C481 475 800 1125 1610 434V1010H-10Z"/>
+</svg>
