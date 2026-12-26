@@ -24,16 +24,58 @@ pub fn valid(s: &str, n: usize) -> bool {
 pub fn clean_url(raw: &str) -> Option<String> {
     sanitize_url(raw, "strict")
 }
-pub fn sanitize_url(raw: &str, mode: &str) -> Option<String> {
-    if !valid(raw, 4096) || raw.chars().any(char::is_control) || raw.contains('\\') {
-        return None;
+pub fn domain_matches(host: &str, rule: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    let rule = rule.trim().trim_start_matches("*.").trim_matches('.');
+    if rule.is_empty() || rule.contains(['@', '/', '?', '#']) {
+        return false;
     }
-    let mut u = url::Url::parse(raw).ok()?;
-    if !matches!(u.scheme(), "http" | "https")
-        || !u.username().is_empty()
-        || u.password().is_some()
-        || u.host_str().is_none()
-    {
+    let Ok(normalized) = url::Host::parse(rule) else {
+        return false;
+    };
+    let value = normalized.to_string();
+    host.eq_ignore_ascii_case(&value) || host.strip_suffix(&value).is_some_and(|s| s.ends_with('.'))
+}
+fn public_path(host: &str, path: &str) -> bool {
+    let parts = path.trim_end_matches('/').split('/').collect::<Vec<_>>();
+    match (host, parts.as_slice()) {
+        ("github.com", ["", org, repo, "commit", hash]) => {
+            !org.is_empty()
+                && !repo.is_empty()
+                && hash.len() == 40
+                && hash.bytes().all(|c| c.is_ascii_hexdigit())
+                && !sensitive(org)
+                && !sensitive(repo)
+        }
+        ("npmjs.com" | "www.npmjs.com", ["", "package", scope, name]) => {
+            scope
+                .strip_prefix('@')
+                .is_some_and(|s| !s.is_empty() && !sensitive(s))
+                && !name.is_empty()
+                && !sensitive(name)
+        }
+        _ => false,
+    }
+}
+pub fn review_url(raw: &str, mode: &str, exclude: &[String]) -> Result<String, &'static str> {
+    if !valid(raw, 4096) || raw.chars().any(char::is_control) || raw.contains('\\') {
+        return Err("malformed");
+    }
+    let u = url::Url::parse(raw).map_err(|_| "malformed")?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return Err("protocol");
+    }
+    let host = u.host_str().ok_or("malformed")?;
+    if exclude.iter().any(|s| domain_matches(host, s)) {
+        return Err("excluded");
+    }
+    normalized_url(u, mode).ok_or("sensitive")
+}
+pub fn sanitize_url(raw: &str, mode: &str) -> Option<String> {
+    review_url(raw, mode, &[]).ok()
+}
+fn normalized_url(mut u: url::Url, mode: &str) -> Option<String> {
+    if u.host_str().is_none() || !u.username().is_empty() || u.password().is_some() {
         return None;
     }
     if !matches!(mode, "balanced" | "full") {
@@ -61,7 +103,7 @@ pub fn sanitize_url(raw: &str, mode: &str) -> Option<String> {
     let path = decode(u.path())?;
     let fragment = decode(u.fragment().unwrap_or(""))?;
     if path.matches('/').count() != u.path().matches('/').count()
-        || sensitive(&path)
+        || (sensitive(&path) && !public_path(u.host_str()?, &path))
         || sensitive(u.host_str()?)
         || sensitive(&fragment)
         || u.query_pairs()
@@ -88,6 +130,7 @@ pub struct Layout {
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Item {
+    pub origin: String,
     pub browser: String,
     pub profile: String,
     pub privacy: String,
@@ -111,6 +154,9 @@ impl Item {
             matches!(
                 self.kind.as_str(),
                 "app" | "folder" | "document" | "tab" | "code" | "terminal"
+            ) && matches!(
+                self.origin.as_str(),
+                "" | "manual" | "scan" | "browser" | "editor" | "import"
             ) && valid(&self.name, 1024)
                 && valid(&self.profile, 64)
                 && self
@@ -138,6 +184,7 @@ impl Item {
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Details {
+    pub captured: i64,
     pub name: String,
     pub description: String,
     pub notes: String,
@@ -211,7 +258,7 @@ pub struct Project {
     pub auto: u32,
     pub skip: Vec<String>,
 }
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Prefs {
     pub ai_wait: u64,
@@ -220,6 +267,11 @@ pub struct Prefs {
     pub blur: u8,
     pub zoom: u8,
     pub material: bool,
+    pub wallpaper: String,
+    pub fit: String,
+    pub brightness: u8,
+    pub wallpaper_opacity: u8,
+    pub soften: u8,
     pub assistant_key: String,
     pub verify_ms: u32,
     pub privacy: bool,
@@ -245,6 +297,9 @@ pub struct Prefs {
     pub tray: bool,
     pub startup: bool,
     pub global: bool,
+    pub globals: Vec<usize>,
+    pub hide_assistant: bool,
+    pub ollama_port: u16,
     pub shortcuts: Vec<String>,
     pub skip: Vec<String>,
     pub exclude: Vec<String>,
@@ -257,6 +312,7 @@ pub struct Prefs {
     pub delay: u32,
     pub mode: usize,
     pub confirm: bool,
+    pub safety: bool,
     pub approved: bool,
 }
 impl Default for Prefs {
@@ -268,6 +324,11 @@ impl Default for Prefs {
             blur: 20,
             zoom: 100,
             material: true,
+            wallpaper: String::new(),
+            fit: "cover".into(),
+            brightness: 100,
+            wallpaper_opacity: 75,
+            soften: 0,
             assistant_key: "Ctrl+Shift+A".into(),
             verify_ms: 2400,
             privacy: false,
@@ -293,6 +354,9 @@ impl Default for Prefs {
             tray: false,
             startup: false,
             global: false,
+            globals: vec![0, 1, 2],
+            hide_assistant: false,
+            ollama_port: 11434,
             shortcuts: [
                 "Ctrl+Shift+S",
                 "Ctrl+Alt+S",
@@ -314,6 +378,7 @@ impl Default for Prefs {
             delay: 200,
             mode: 0,
             confirm: true,
+            safety: false,
             approved: false,
         }
     }
@@ -336,6 +401,12 @@ impl Prefs {
                 .filter(|s| !s.trim().is_empty())
                 .any(|s| {
                     let s = s.trim().to_lowercase();
+                    if item.kind == "tab" && s.contains('.') && !s.contains(['/', '\\', ' ']) {
+                        return url::Url::parse(&item.path)
+                            .ok()
+                            .and_then(|u| u.host_str().map(|host| domain_matches(host, &s)))
+                            .unwrap_or(true);
+                    }
                     [&item.path, &item.name, &item.key]
                         .iter()
                         .any(|x| x.to_lowercase().contains(&s))
@@ -350,6 +421,7 @@ pub struct Event {
 }
 #[derive(Serialize)]
 pub struct Library {
+    pub stats: std::collections::HashMap<String, (i64, i64)>,
     pub capabilities: serde_json::Value,
     pub projects: Vec<Project>,
     pub saves: Vec<Save>,
@@ -473,7 +545,7 @@ impl Project {
                     self.domains
                         .iter()
                         .map(|s| s.trim().to_lowercase())
-                        .any(|d| !d.is_empty() && (host == d || host.ends_with(&format!(".{d}"))))
+                        .any(|d| domain_matches(&host, &d))
                 }),
             _ => std::iter::once(&self.path).chain(&self.roots).any(|r| {
                 !r.trim().is_empty()

@@ -375,10 +375,22 @@ fn concurrent_project_jobs() -> Res<()> {
 }
 #[test]
 fn urls_v3() {
-    let rows: Vec<(String, String, bool)> =
-        serde_json::from_str(include_str!("../../tests/urls.json")).unwrap();
-    for (val, mode, ok) in rows {
-        assert_eq!(sanitize_url(&val, &mode).is_some(), ok, "{val}");
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        id: String,
+        input: String,
+        mode: String,
+        exclusions: Vec<String>,
+        accepted: bool,
+        normalized: Option<String>,
+        rejection: Option<String>,
+    }
+    let rows: Vec<Fixture> = serde_json::from_str(include_str!("../../tests/urls.json")).unwrap();
+    for row in rows {
+        let res = review_url(&row.input, &row.mode, &row.exclusions);
+        assert_eq!(res.is_ok(), row.accepted, "{}", row.id);
+        assert_eq!(res.as_ref().ok(), row.normalized.as_ref(), "{}", row.id);
+        assert_eq!(res.err(), row.rejection.as_deref(), "{}", row.id);
     }
 }
 #[test]
@@ -462,4 +474,215 @@ fn foreign_marker_fails_before_migration() {
     drop(c);
     assert!(Db::open(&p).is_err());
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn serialized_migration_and_fresh_start() -> Res<()> {
+    for version in 0..=3 {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("test.sqlite");
+        let c = rusqlite::Connection::open(&file).unwrap();
+        for migration in [
+            include_str!("../migrations/001.sql"),
+            include_str!("../migrations/002.sql"),
+            include_str!("../migrations/003.sql"),
+        ]
+        .iter()
+        .take(version)
+        {
+            c.execute_batch(migration).unwrap();
+        }
+        drop(c);
+        let gate = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    gate.wait();
+                    let db = Db::open(&file).unwrap();
+                    assert_eq!(db.projects().unwrap().len(), 1);
+                    assert_eq!(
+                        db.0.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                            .unwrap(),
+                        4
+                    );
+                });
+            }
+        });
+        assert_eq!(
+            std::fs::read_dir(tmp.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().contains("before-v"))
+                .count(),
+            usize::from(version > 0)
+        );
+    }
+    Ok(())
+}
+#[test]
+fn incompatible_migrations_remain_untouched() {
+    for version in [2, 5] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("db.sqlite");
+        let c = rusqlite::Connection::open(&file).unwrap();
+        c.execute_batch("CREATE TABLE projects(id TEXT PRIMARY KEY,data BLOB);INSERT INTO projects VALUES('broken',X'0000');").unwrap();
+        c.pragma_update(None, "user_version", version).unwrap();
+        assert!(Db::open(&file).is_err());
+        assert_eq!(
+            c.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                .unwrap(),
+            version
+        );
+        assert!(!c.table_exists(None, "search_data").unwrap());
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM projects", [], |r| r.get::<_, i32>(0))
+                .unwrap(),
+            1
+        );
+    }
+}
+#[test]
+fn home_pins_tags_and_atomic_trash() -> Res<()> {
+    let db = Db::open(std::path::Path::new(":memory:"))?;
+    let project = db.projects()?[0].id.clone();
+    let mut keys = vec![];
+    for n in 0..16 {
+        let id = db.write(
+            Save {
+                kind: "manual".into(),
+                project: project.clone(),
+                details: Details {
+                    name: format!("Test {n}"),
+                    tags: if n == 0 {
+                        " UI ، Code ".into()
+                    } else {
+                        "build,guide,liquid".into()
+                    },
+                    pinned: n == 0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Created",
+        )?;
+        keys.push(id);
+    }
+    let query = |v| db.query(serde_json::from_value(v).unwrap());
+    let home = query(serde_json::json!({"page":"Home"}))?;
+    assert_eq!(home.len(), 12);
+    assert_eq!(home[0].0, keys[0]);
+    assert_eq!(query(serde_json::json!({"tag":"ui,code"}))?.len(), 1);
+    assert_eq!(query(serde_json::json!({"tag":"ui"}))?.len(), 1);
+    let mut s = db.save(&keys[1])?;
+    let at = s.details.captured;
+    s.details.favorite = true;
+    db.write(s, "Edit")?;
+    assert!(db.versions(&keys[1])?.is_empty());
+    assert_eq!(db.save(&keys[1])?.details.captured, at);
+    assert_eq!(query(serde_json::json!({"page":"Home"}))?[1].0, keys[15]);
+    let pick = |n: usize| -> Res<_> {
+        let s = db.save(&keys[n])?;
+        Ok((s.id, s.updated, s.deleted))
+    };
+    let pair = [pick(1)?, pick(2)?];
+    assert!(db.bulk("Purge", &pair).is_err());
+    db.bulk("Trash", &pair)?;
+    assert!(db.bulk("Purge", &pair).is_err());
+    let deleted = [pick(1)?, pick(2)?];
+    db.bulk("Recover", &deleted[1..])?;
+    assert!(db.bulk("Purge", &deleted).is_err());
+    assert!(db.save(&keys[1])?.deleted > 0);
+    db.bulk("Purge", &deleted[..1])?;
+    assert!(db.save(&keys[1]).is_err());
+    super::backup::integrity(&db)
+}
+#[test]
+#[ignore = "isolated journal and library scale measurements"]
+fn measure_scale() -> Res<()> {
+    use std::time::Instant;
+    let tmp = tempfile::tempdir().unwrap();
+    for mode in ["delete", "wal"] {
+        let path = tmp.path().join(format!("{mode}.sqlite"));
+        let db = Db::open(&path)?;
+        let active: String =
+            db.0.query_row(&format!("PRAGMA journal_mode={mode}"), [], |r| r.get(0))
+                .unwrap();
+        let start = Instant::now();
+        for n in 0..100 {
+            db.put("fixture", &n)?;
+        }
+        let writes = start.elapsed();
+        let dest = tmp.path().join(format!("copy-{mode}.sqlite"));
+        let start = Instant::now();
+        db.0.backup("main", &dest, None::<fn(rusqlite::backup::Progress)>)
+            .unwrap();
+        let backup = start.elapsed();
+        let copy = Db::open(&dest)?;
+        crate::backup::integrity(&copy)?;
+        assert_eq!(copy.get::<i64>("fixture")?, Some(99));
+        println!("mode={active} commits100={writes:?} backup={backup:?}");
+    }
+    let db = Db::open(&tmp.path().join("scale.sqlite"))?;
+    let mut total = 0;
+    for goal in [10, 100, 1000, 5000, 10000] {
+        let start = Instant::now();
+        let tx = db.writer()?;
+        while total < goal {
+            let project = db.project(Project {
+                name: format!("Scope {total}"),
+                ..Default::default()
+            })?;
+            for slot in 1..=10 {
+                let s = Save {
+                    kind: "manual".into(),
+                    slot,
+                    project: project.clone(),
+                    details: Details {
+                        name: format!("Task {total}"),
+                        tags: if slot == 9 { "ui" } else { "build" }.into(),
+                        ..Default::default()
+                    },
+                    items: vec![Item {
+                        kind: "folder".into(),
+                        name: "Example".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                db.write_in_transaction(s, "Created")?;
+                total += 1;
+            }
+        }
+        tx.commit().unwrap();
+        println!("count={goal} fill={:?}", start.elapsed());
+        for input in [
+            serde_json::json!({"page":"Home"}),
+            serde_json::json!({"query":"Task 9"}),
+            serde_json::json!({"tag":"ui"}),
+        ] {
+            let criteria = serde_json::from_value(input.clone()).unwrap();
+            let start = Instant::now();
+            let ids = db.query(criteria)?;
+            let search = start.elapsed();
+            let load = Instant::now();
+            db.selected(ids.iter().take(40).map(|(key, _)| key.clone()).collect())?;
+            println!(
+                "count={goal} {input} hits={} query={search:?} page={:?}",
+                ids.len(),
+                load.elapsed()
+            );
+            if input.get("tag").is_some() {
+                assert_eq!(ids.len(), goal / 10);
+            }
+        }
+    }
+    Ok(())
+}
+#[test]
+fn valid_shortcut_configuration() -> Res<()> {
+    let mut p = Prefs::default();
+    crate::check_shortcuts(&p)?;
+    p.assistant_key = p.shortcuts[2].clone();
+    assert!(crate::check_shortcuts(&p).is_err());
+    Ok(())
 }

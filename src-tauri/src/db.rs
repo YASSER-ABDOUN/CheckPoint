@@ -22,16 +22,53 @@ pub fn local_format(c: &Connection) -> Res<()> {
 }
 impl Db {
     pub fn open(path: &Path) -> Res<Self> {
-        let mut c = sql(Connection::open(path))?;
-        sql(c.execute_batch("PRAGMA foreign_keys=ON;PRAGMA secure_delete=ON;PRAGMA trusted_schema=OFF;PRAGMA busy_timeout=5000;"))?;
-        let v: i32 = sql(c.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
-        check(v <= 3, "Newer database version")?;
-        if v > 0 {
-            local_format(&c)?;
+        let db = Self(sql(Connection::open(path))?);
+        let c = &db.0;
+        sql(c.execute_batch("PRAGMA busy_timeout=15000;PRAGMA foreign_keys=ON;PRAGMA secure_delete=ON;PRAGMA trusted_schema=OFF;"))?;
+        let version = || sql(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)));
+        let populated = || {
+            sql(
+                c.query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |r| {
+                    r.get::<_, bool>(0)
+                }),
+            )
+        };
+        if version()? != 0 {
+            local_format(c)?;
         }
-        if (1..3).contains(&v) && path.is_file() {
-            let copy = path.with_extension(format!("before-v3-{}.sqlite", id()));
-            sql(c.backup("main", &copy, None::<fn(rusqlite::backup::Progress)>))?;
+        // Normal IPC opens never contend for the writer lock.
+        if version()? == 4 && populated()? {
+            return Ok(db);
+        }
+        let tx = db.writer()?;
+        let v = version()?;
+        if v != 0 {
+            local_format(c)?;
+        }
+        check((0..=4).contains(&v), "Newer database version")?;
+        if v == 0 {
+            check(
+                !sql(c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                ))?,
+                "Unrecognized database",
+            )?;
+        }
+        if (1..4).contains(&v) && path.is_file() {
+            // SQLite backup cannot read from a connection holding a write
+            // transaction. A read-only peer sees the last committed state.
+            let reader = sql(Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ))?;
+            let copy = path.with_extension(format!(
+                "before-v{}-{}.sqlite",
+                if v < 3 { 3 } else { 4 },
+                id()
+            ));
+            sql(reader.backup("main", &copy, None::<fn(rusqlite::backup::Progress)>))?;
             let b = sql(Connection::open_with_flags(
                 copy,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -42,19 +79,12 @@ impl Db {
             )?;
         }
         if v == 0 {
-            let t = sql(c.transaction())?;
-            sql(t.execute_batch(include_str!("../migrations/001.sql")))?;
-            sql(t.pragma_update(None, "application_id", PLATFORM_ID))?;
-            sql(t.commit())?;
+            sql(tx.execute_batch(include_str!("../migrations/001.sql")))?;
         }
         if v < 2 {
-            let t = sql(c.transaction())?;
-            sql(t.execute_batch(include_str!("../migrations/002.sql")))?;
-            sql(t.commit())?;
+            sql(tx.execute_batch(include_str!("../migrations/002.sql")))?;
         }
-        let db = Self(c);
         if v < 3 {
-            let tx = sql(db.0.unchecked_transaction())?;
             sql(tx.execute_batch(include_str!("../migrations/003.sql")))?;
             sql(tx.pragma_update(None, "application_id", PLATFORM_ID))?;
             for mut p in db.projects()? {
@@ -66,14 +96,12 @@ impl Db {
                     ))?;
                 }
             }
-            sql(tx.commit())?;
         }
-        if !sql(db
-            .0
-            .query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |r| {
-                r.get::<_, bool>(0)
-            }))?
-        {
+        if v < 4 {
+            sql(tx.execute_batch(include_str!("../migrations/004.sql")))?;
+            db.migrate_pins()?;
+        }
+        if !populated()? {
             db.project(Project {
                 name: "Personal Workspace".into(),
                 color: "#108575".into(),
@@ -81,7 +109,14 @@ impl Db {
                 ..Default::default()
             })?;
         }
+        sql(tx.commit())?;
         Ok(db)
+    }
+    pub fn writer(&self) -> Res<rusqlite::Transaction<'_>> {
+        sql(rusqlite::Transaction::new_unchecked(
+            &self.0,
+            rusqlite::TransactionBehavior::Immediate,
+        ))
     }
     pub fn put<T: Serialize>(&self, k: &str, v: &T) -> Res<()> {
         sql(self.0.execute(
@@ -150,7 +185,7 @@ impl Db {
                 "Invalid slot count",
             )?;
         }
-        p.updated = now();
+        p.updated = now().max(p.updated.saturating_add(1));
         sql(self.0.execute(
             "INSERT INTO projects VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
             params![p.id, seal(&p)?],
@@ -201,7 +236,11 @@ impl Db {
             })
         }))?
         .collect())?;
+        let mut stats=sql(self.0.prepare("SELECT project,count(*),max(captured) FROM saves JOIN capture_order ON owner=id WHERE deleted=0 GROUP BY project"))?;
+        let stats =
+            sql(sql(stats.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))))?.collect())?;
         Ok(Library {
+            stats,
             capabilities: crate::capabilities::report(),
             total: sql(self
                 .0
@@ -276,6 +315,8 @@ impl Db {
     pub(crate) fn write_in_transaction(&self, mut s: Save, action: &str) -> Res<String> {
         let prefs = self.prefs()?;
         let mut p = self.find(&s.project)?;
+        let old_slots = p.slots;
+        let mut rewrite_items = true;
         s.details.validate()?;
         check(s.items.len() <= 1000, "Too many captured items")?;
         for i in &s.items {
@@ -287,6 +328,7 @@ impl Db {
             now().max(s.updated.saturating_add(1))
         };
         if s.id.is_empty() {
+            s.details.captured = time;
             s.id = id();
             s.created = time;
             s.deleted = 0;
@@ -308,7 +350,7 @@ impl Db {
                         p.auto > 0 && !prefs.paused && prefs.approved,
                         "Automatic saving is disabled",
                     )?;
-                    let last=sql(self.0.query_row("SELECT id FROM saves WHERE project=? AND kind='auto' AND deleted=0 ORDER BY updated DESC,rowid DESC LIMIT 1",[&p.id],|r|r.get::<_,String>(0)).optional())?;
+                    let last=sql(self.0.query_row("SELECT id FROM saves WHERE project=? AND kind='auto' AND deleted=0 ORDER BY created DESC,rowid DESC LIMIT 1",[&p.id],|r|r.get::<_,String>(0)).optional())?;
                     if let Some(k) = last {
                         let prev = self.save(&k)?;
                         if equivalent(&prev.items, &s.items) && prev.details.git == s.details.git {
@@ -346,28 +388,45 @@ impl Db {
             s.created = prev.created;
             s.restored = prev.restored;
             s.deleted = 0;
-            sql(self.0.execute(
-                "INSERT INTO versions(owner,data) VALUES(?,?)",
-                params![s.id, seal(&prev)?],
-            ))?;
-            sql(self.0.execute("DELETE FROM versions WHERE owner=?1 AND id NOT IN (SELECT id FROM versions WHERE owner=?1 ORDER BY id DESC LIMIT ?2)",params![s.id,prefs.retention as i64]))?;
+            rewrite_items = action == "Overwrite";
+            s.details.captured = if rewrite_items {
+                time
+            } else {
+                self.capture_time(&prev)?
+            };
+            let mut content = prev.details.clone();
+            content.captured = s.details.captured;
+            content.favorite = s.details.favorite;
+            content.pinned = s.details.pinned;
+            content.protected = s.details.protected;
+            if rewrite_items || content != s.details {
+                sql(self.0.execute(
+                    "INSERT INTO versions(owner,data) VALUES(?,?)",
+                    params![s.id, seal(&prev)?],
+                ))?;
+                sql(self.0.execute("DELETE FROM versions WHERE owner=?1 AND id NOT IN (SELECT id FROM versions WHERE owner=?1 ORDER BY id DESC LIMIT ?2)",params![s.id,prefs.retention as i64]))?;
+            }
         }
         s.updated = time;
-        self.project(p)?;
+        if old_slots != p.slots {
+            self.project(p)?;
+        }
         sql(self.0.execute("INSERT INTO saves VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,details=excluded.details",params![s.id,s.project,s.slot,s.kind,s.created,s.updated,s.restored,s.deleted,seal(&s.details)?]))?;
-        sql(self.0.execute("DELETE FROM items WHERE owner=?", [&s.id]))?;
-        for (idx, i) in s.items.iter().enumerate() {
-            sql(self.0.execute(
-                "INSERT INTO items VALUES(?,?,?)",
-                params![s.id, idx as i64, seal(i)?],
-            ))?;
+        if rewrite_items {
+            sql(self.0.execute("DELETE FROM items WHERE owner=?", [&s.id]))?;
+            for (idx, i) in s.items.iter().enumerate() {
+                sql(self.0.execute(
+                    "INSERT INTO items VALUES(?,?,?)",
+                    params![s.id, idx as i64, seal(i)?],
+                ))?;
+            }
         }
         self.index(&s)?;
         self.event(&s.id, action)?;
-        if s.kind != "manual" {
+        if s.kind != "manual" && action == "Created" {
             let mut total = 0;
             let mut count = 0;
-            let mut st=sql(self.0.prepare("SELECT id,length(details)+coalesce((SELECT sum(length(data)) FROM items WHERE owner=saves.id),0) FROM saves WHERE project=? AND kind=? AND deleted=0 ORDER BY updated DESC,rowid DESC"))?;
+            let mut st=sql(self.0.prepare("SELECT id,length(details)+coalesce((SELECT sum(length(data)) FROM items WHERE owner=saves.id),0) FROM saves WHERE project=? AND kind=? AND deleted=0 ORDER BY created DESC,rowid DESC"))?;
             let rows = sql(sql(st.query_map(params![s.project, s.kind], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
             }))?
@@ -389,25 +448,62 @@ impl Db {
         self.status_checked(k, op, None)
     }
     pub fn status_checked(&self, k: &str, op: &str, rev: Option<i64>) -> Res<()> {
-        let tx = sql(self.0.unchecked_transaction())?;
-        let s = self.save(k)?;
+        let tx = self.writer()?;
+        self.change_status(k, op, rev, None)?;
+        sql(tx.commit())
+    }
+    pub fn bulk(&self, op: &str, targets: &[(String, i64, i64)]) -> Res<Vec<(String, i64, i64)>> {
+        check(
+            matches!(op, "Trash" | "Purge" | "Recover") && (1..=100000).contains(&targets.len()),
+            "Invalid selection",
+        )?;
+        let tx = self.writer()?;
+        let mut changes = Vec::new();
+        for (key, revision, deleted) in targets {
+            self.change_status(key, op, Some(*revision), Some(*deleted))?;
+            if op == "Trash" {
+                changes.push(sql(self.0.query_row(
+                    "SELECT id,updated,deleted FROM saves WHERE id=?",
+                    [key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ))?);
+            }
+        }
+        if op == "Purge" {
+            self.migrate_pins()?;
+        }
+        sql(tx.commit())?;
+        Ok(changes)
+    }
+    fn change_status(&self, k: &str, op: &str, rev: Option<i64>, deleted: Option<i64>) -> Res<()> {
+        let mut s = self.save(k)?;
+        check(deleted.is_none_or(|d| d == s.deleted), "Refresh library")?;
+        let stamp = now().max(s.updated.saturating_add(1));
         check(rev.is_none_or(|n| n == s.updated), "Refresh library")?;
         let mut p = self.find(&s.project)?;
+        let old_slots = p.slots;
         match op {
-            "Trash" if !s.details.protected && s.deleted == 0 => {
+            "Purge" if s.deleted > 0 && !s.details.protected => {
                 sql(self
                     .0
-                    .execute("UPDATE saves SET deleted=? WHERE id=?", params![now(), k]))?;
+                    .execute("DELETE FROM saves WHERE id=? AND deleted>0", [k]))?;
+                return Ok(());
+            }
+            "Trash" if !s.details.protected && s.deleted == 0 => {
+                sql(self.0.execute(
+                    "UPDATE saves SET deleted=?, updated=? WHERE id=?",
+                    params![stamp, stamp, k],
+                ))?;
             }
             "Recover" if s.deleted != 0 => {
                 let slot = if s.kind == "manual" {
-                    self.free(&mut p)?
+                    if s.slot>0 && !sql(self.0.query_row("SELECT EXISTS(SELECT 1 FROM saves WHERE project=? AND slot=? AND deleted=0)",params![s.project,s.slot],|r|r.get::<_,bool>(0)))?{s.slot}else{self.free(&mut p)?}
                 } else {
                     0
                 };
                 sql(self.0.execute(
-                    "UPDATE saves SET deleted=0,slot=? WHERE id=?",
-                    params![slot, k],
+                    "UPDATE saves SET deleted=0,slot=?,updated=? WHERE id=?",
+                    params![slot, stamp, k],
                 ))?;
             }
             "Restored" if s.deleted == 0 => {
@@ -417,12 +513,17 @@ impl Db {
             }
             _ => return Err("Action unavailable for this checkpoint".into()),
         }
-        self.project(p)?;
-        if op == "Recover" {
-            self.index(&self.raw_save(k)?)?;
+        if old_slots != p.slots {
+            self.project(p)?;
         }
-        self.event(k, op)?;
-        sql(tx.commit())
+        if op != "Restored" {
+            s.updated = stamp;
+            if op == "Recover" {
+                s = self.raw_save(k)?;
+            }
+            self.index(&s)?;
+        }
+        self.event(k, op)
     }
 }
 fn equivalent(a: &[Item], b: &[Item]) -> bool {

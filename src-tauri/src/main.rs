@@ -20,7 +20,7 @@ mod tests;
 use model::*;
 use tauri::{menu::MenuBuilder, tray::TrayIconBuilder, AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
-static PENDING: std::sync::Mutex<Option<Save>> = std::sync::Mutex::new(None);
+static PENDING: std::sync::Mutex<Option<(i64, Save)>> = std::sync::Mutex::new(None);
 #[tauri::command]
 async fn request(app: AppHandle, request: commands::Request) -> Res<serde_json::Value> {
     #[cfg(not(windows))]
@@ -45,18 +45,49 @@ fn show(app: &AppHandle, action: &str) {
         let _ = w.emit("action", action);
     }
 }
+fn check_shortcuts(p: &Prefs) -> Res<()> {
+    let mut seen = std::collections::HashSet::new();
+    check(
+        p.shortcuts.len() == 6
+            && p.globals.iter().all(|n| matches!(n, 0..=2 | 6))
+            && p.globals.len() <= 4,
+        "Invalid shortcut",
+    )?;
+    for key in p.shortcuts.iter().chain([&p.assistant_key]) {
+        let parsed = key.parse::<Shortcut>().map_err(|_| "Invalid shortcut")?;
+        check(
+            key.contains('+') && seen.insert(parsed.id()),
+            "Shortcut conflict",
+        )?;
+    }
+    Ok(())
+}
 fn hotkeys(app: &AppHandle, p: &Prefs) -> Res<()> {
+    if p.global {
+        check_shortcuts(p)?;
+    }
     let keys = app.global_shortcut();
     keys.unregister_all()
         .map_err(|_| "Shortcut registration failed")?;
     if p.global {
-        for (i, key) in p.shortcuts.iter().enumerate() {
+        for (i, key) in p.shortcuts.iter().chain([&p.assistant_key]).enumerate() {
+            if !p.globals.contains(&i) || (i == 6 && p.hide_assistant) {
+                continue;
+            }
             let shortcut = key.parse::<Shortcut>().map_err(|_| "Invalid shortcut")?;
             keys.on_shortcut(shortcut, move |app, _, event| {
                 if event.state() == ShortcutState::Pressed {
                     show(
                         app,
-                        ["new", "quick", "last", "palette", "search", "project"][i],
+                        [
+                            "new",
+                            "quick",
+                            "last",
+                            "palette",
+                            "search",
+                            "project",
+                            "assistant",
+                        ][i],
                     )
                 }
             })
@@ -81,8 +112,8 @@ fn main() {
         .setup(|app| {
             if let Ok(db) = bridge::db() {
                 let _ = backup::cleanup(&db);
+                scheduler::start(app.handle().clone());
             }
-            scheduler::start(app.handle().clone());
             let lang = bridge::db()
                 .and_then(|d| d.prefs())
                 .unwrap_or_default()

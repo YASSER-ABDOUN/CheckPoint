@@ -1,6 +1,6 @@
 # Windows x64
 
-Use the per-user setup executable from the local `release/0.3.0-glass` folder. Verify the SHA-256 digest and the source. The preview is unsigned. Install Microsoft Edge WebView2 Evergreen Runtime separately. Follow the installer and run Checkpoint from Start with normal user privileges.
+Use the per-user setup executable from the local `release/0.3.1` folder. Verify the SHA-256 digest and the source. The preview is unsigned. Install Microsoft Edge WebView2 Evergreen Runtime separately. Follow the installer and run Checkpoint from Start with normal user privileges.
 
 For portable use, extract the complete ZIP into a writable folder. Keep `checkpoint.exe` beside `WebView2Loader.dll`. Move the whole folder and create a shortcut to the executable if desired. Keep the extension folders at stable paths. Register the native host again and change the VS Code executable setting after any move.
 

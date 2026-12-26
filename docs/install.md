@@ -1,4 +1,4 @@
-# Install Checkpoint 0.3.0
+# Install Checkpoint 0.3.1
 
 | Environment | Guide | Current delivery |
 |---|---|---|

@@ -1,5 +1,8 @@
 # Linux desktop preview
 
+The 0.3.1 Linux dependency graph is available from Windows with cargo tree --target x86_64-unknown-linux-gnu. It still uses zbus 5 through the single-instance plugin. Native tests for X11, Wayland, Secret Service, data folder opening and consent-aware companion setup remain outstanding.
+
+
 Native validation is pending on Debian, Ubuntu, Mint, Fedora and Arch, across GNOME and KDE. Use a disposable local session with a running Secret Service, a D-Bus user bus and WebKitGTK 4.1. Install Node 24, stable Rust and the native build dependencies. The Ubuntu CI setup uses the following commands.
 
 ```sh

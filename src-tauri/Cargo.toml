@@ -1,6 +1,6 @@
 [package]
 name="checkpoint"
-version="0.3.0"
+version="0.3.1"
 edition="2021"
 default-run="checkpoint"
 [build-dependencies]
@@ -8,6 +8,8 @@ tauri-build = { version="2", features= [] }
 cc="1"
 pkg-config="0.3"
 [dependencies]
+tempfile="3"
+zeroize="1"
 tauri= {version="2",features= ["tray-icon", "image-png"] }
 tauri-plugin-single-instance="2"
 tauri-plugin-global-shortcut="2"
@@ -30,8 +32,6 @@ tokio= {version="1",features= ["time", "rt", "sync"] }
 winreg="0.56"
 windows-sys= {version="0.61",features= ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_System_Memory", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Storage_Xps", "Win32_UI_HiDpi", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_Storage_Packaging_Appx", "Win32_Networking_WinHttp", "Win32_Security_Credentials", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
 windows= {version="0.62",features= ["Win32_System_Com", "Win32_UI_Shell", "Win32_System_Ole", "Win32_System_Variant", "Win32_Web_InternetExplorer", "Win32_UI_Shell_Common"] }
-[dev-dependencies]
-tempfile="3"
 [features]
 custom-protocol= ["tauri/custom-protocol"]
 [profile.dev]

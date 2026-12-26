@@ -195,6 +195,9 @@ dialog[open],
   gap: 14px;
 }
 #root .collection > div:first-child h2 {
+  flex: 1 1 max-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: 1.38rem;
   letter-spacing: -0.025em;
 }
@@ -705,5 +708,64 @@ dialog[open],
 @media (max-width: 1060px) {
   #root .chatHeader button {
     padding: 5px;
+  }
+}
+#root {
+  isolation: isolate;
+}
+.wallpaper {
+  pointer-events: none;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  position: absolute;
+  object-position: center;
+}
+#root > .wallpaper {
+  position: fixed;
+  z-index: -1;
+}
+.wallPreview {
+  height: 10rem;
+  min-height: 8rem;
+  position: relative;
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow: hidden;
+}
+.home .collection > div:first-child h2 {
+  white-space: nowrap;
+}
+.quickProject {
+  max-width: min(14rem, 35%);
+  text-overflow: ellipsis;
+}
+.brand strong {
+  white-space: nowrap;
+}
+.toast button {
+  color: inherit;
+  text-decoration: underline;
+}
+@media (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  .wallpaper {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.reduced) .collection,
+  :root:not(.reduced) .toast,
+  :root:not(.reduced) .inspector {
+    animation: surfaceEnter 0.15s ease-out;
+  }
+}
+@keyframes surfaceEnter {
+  from {
+    opacity: 0.5;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
   }
 }

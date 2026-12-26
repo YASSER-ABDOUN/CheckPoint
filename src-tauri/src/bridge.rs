@@ -124,6 +124,10 @@ pub fn register(db: &Db, browser: &str, ext: &str) -> Res<()> {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Message {
+    pub accepted: usize,
+    pub rejected: usize,
+    pub excluded: usize,
+    pub reasons: std::collections::BTreeMap<String, usize>,
     pub transfer: String,
     pub states: Vec<String>,
     pub slot: usize,
@@ -200,8 +204,8 @@ pub fn exchange(origin: &str) -> Res<()> {
             m.items.len() <= 1000 && valid(&m.git, 32768),
             "Oversized capture",
         )?;
-        for item in &mut m.items {
-            check(item.kind == kind, "Wrong integration")?;
+        check(m.items.iter().all(|i| i.kind == kind), "Wrong integration")?;
+        m.items.retain_mut(|item| {
             item.browser = if code {
                 String::new()
             } else {
@@ -212,12 +216,32 @@ pub fn exchange(origin: &str) -> Res<()> {
             } else {
                 m.profile.clone()
             };
-            item.validate()?;
+            if item.validate().is_err() {
+                let reason = if code {
+                    "invalid"
+                } else {
+                    review_url(&item.path, &item.privacy, &[])
+                        .err()
+                        .unwrap_or("invalid")
+                };
+                *reply.reasons.entry(reason.into()).or_default() += 1;
+                reply.rejected += 1;
+                return false;
+            }
+            if !prefs.allows(item, &Project::default()) {
+                reply.excluded += 1;
+                return false;
+            }
             item.layout = None;
             item.key.clear();
             item.icon.clear();
+            item.origin = if code { "editor" } else { "browser" }.into();
+            true
+        });
+        reply.accepted = m.items.len();
+        if reply.rejected + reply.excluded > 0 {
+            m.git.clear();
         }
-        m.items.retain(|i| prefs.allows(i, &Project::default()));
         if !code || !prefs.developer || !prefs.exclude.is_empty() {
             m.git.clear()
         }
@@ -225,8 +249,11 @@ pub fn exchange(origin: &str) -> Res<()> {
         m.states.clear();
         m.transfer.clear();
         m.project.clear();
+        if reply.accepted == 0 {
+            m.git.clear();
+        }
         db.put(&box_id, &m)?;
-    } else if matches!(m.op.as_str(), "restore" | "begin" | "ack") {
+    } else if matches!(m.op.as_str(), "restore" | "begin" | "retry" | "ack") {
         let k = format!("out-{box_id}");
         let mut saved = db.get::<Message>(&k)?.unwrap_or_default();
         if !saved.items.is_empty() && (0..600000).contains(&(now() - saved.time)) {
@@ -241,15 +268,27 @@ pub fn exchange(origin: &str) -> Res<()> {
                 db.find(&saved.project)?
             };
             check(
-                saved.items.iter().all(|i| prefs.allows(i, &p)),
+                saved
+                    .items
+                    .iter()
+                    .zip(&saved.states)
+                    .all(|(i, s)| (!pending(s) && s != "Failed") || prefs.allows(i, &p)),
                 "Transfer blocked",
             )?;
             saved.delivered = now();
             if m.op != "restore" {
                 check(m.transfer == saved.transfer, "Transfer expired")?;
                 let state = saved.states.get_mut(m.slot).ok_or("Invalid selection")?;
-                if m.op == "begin" {
-                    check(*state == "WaitingForCompanion", "Already requested")?;
+                if m.op == "begin" || m.op == "retry" {
+                    check(
+                        *state
+                            == if m.op == "retry" {
+                                "Failed"
+                            } else {
+                                "WaitingForCompanion"
+                            },
+                        "Already requested",
+                    )?;
                     *state = "LaunchRequested".into();
                 } else {
                     check(
@@ -268,7 +307,7 @@ pub fn exchange(origin: &str) -> Res<()> {
                 }
             }
             record(&db, &saved)?;
-            if saved.states.iter().any(|s| pending(s)) {
+            if saved.states.iter().any(|s| pending(s) || s == "Failed") {
                 db.put(&k, &saved)?;
                 if m.op == "restore" {
                     reply = saved;
@@ -289,6 +328,54 @@ pub fn exchange(origin: &str) -> Res<()> {
     out.write_all(&(bytes.len() as u32).to_le_bytes())
         .and_then(|_| out.write_all(&bytes))
         .map_err(|_| "Cannot send reply".into())
+}
+
+// Keep stable slot numbers so a stale popup cannot open a different item.
+pub fn revalidate(db: &Db, prefs: &Prefs) -> Res<()> {
+    for channel in db.get::<Vec<String>>("channels")?.unwrap_or_default() {
+        if let Some(mut m) = db.get::<Message>(&channel)? {
+            let old = m.items.len();
+            m.items.retain(|i| prefs.allows(i, &Project::default()));
+            if old != m.items.len() || !prefs.developer || !prefs.exclude.is_empty() {
+                m.git.clear();
+            }
+            db.put(&channel, &m)?;
+        }
+        let key = format!("out-{channel}");
+        if let Some(mut m) = db.get::<Message>(&key)? {
+            if m.items.is_empty() {
+                continue;
+            }
+            let p = if m.project.is_empty() {
+                Some(Project::default())
+            } else {
+                db.projects()?.into_iter().find(|p| p.id == m.project)
+            };
+            if m.states.len() != m.items.len() {
+                m.states = vec!["WaitingForCompanion".into(); m.items.len()];
+            }
+            for (item, status) in m.items.iter_mut().zip(&mut m.states) {
+                if !p.as_ref().is_some_and(|p| prefs.allows(item, p)) {
+                    *item = Item::default();
+                    if pending(status) || status == "Failed" {
+                        *status = if status == "LaunchRequested" {
+                            "PartiallyRestored"
+                        } else {
+                            "Cancelled"
+                        }
+                        .into();
+                    }
+                }
+            }
+            record(db, &m)?;
+            if m.states.iter().any(|s| pending(s) || s == "Failed") {
+                db.put(&key, &m)?;
+            } else {
+                db.put(&key, &Message::default())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn forget(db: &Db, which: &str) -> Res<()> {
@@ -347,7 +434,7 @@ pub fn connections(db: &Db) -> Res<Vec<serde_json::Value>> {
             .get::<String>(if name == "code" { "unused" } else { name })?
             .unwrap_or_default();
         let registered = if name == "code" {
-            true
+            false
         } else {
             let file = manifest_path(name)?;
             #[cfg(not(windows))]
@@ -437,6 +524,83 @@ fn record(db: &Db, m: &Message) -> Res<()> {
         &(m.expires, &m.states, m.delivered),
     )
 }
+// Only expire payloads with a known lifetime. Keep final status receipts
+// available for one day after the transfer deadline, including across restarts.
+pub fn retire(db: &Db, at: i64, cursor: i64) -> Res<i64> {
+    use crate::db::sql;
+    let tx = db.writer()?;
+    let mut active = std::collections::HashSet::new();
+    let mut channels = db.get::<Vec<String>>("channels")?.unwrap_or_default();
+    let before = channels.len();
+    let mut retired = std::collections::HashSet::new();
+    for c in &channels {
+        if c != "code"
+            && !BROWSERS.iter().any(|b| {
+                c.strip_prefix(&format!("{b}-"))
+                    .is_some_and(|p| uuid::Uuid::parse_str(p).is_ok())
+            })
+        {
+            continue;
+        }
+        let key = format!("out-{c}");
+        let mut busy = false;
+        if let Some(mut msg) = db.get::<Message>(&key)? {
+            if !msg.items.is_empty() {
+                if msg.time.saturating_add(600000) <= at && msg.expires <= at {
+                    end(&mut msg, "Failed");
+                    record(db, &msg)?;
+                    sql(tx.execute("DELETE FROM vault WHERE id=?", [key]))?;
+                } else {
+                    active.insert(msg.transfer);
+                    busy = true;
+                }
+            }
+        }
+        if let Some(msg) = db.get::<Message>(c)? {
+            if msg.time.saturating_add(900000) <= at {
+                sql(tx.execute("DELETE FROM vault WHERE id=?", [c]))?;
+            } else {
+                busy = true;
+            }
+        }
+        let seen = format!("seen-{c}");
+        if !busy
+            && db
+                .get::<i64>(&seen)?
+                .is_some_and(|t| t.saturating_add(90 * 86400000_i64) <= at)
+        {
+            sql(tx.execute("DELETE FROM vault WHERE id=?", [seen]))?;
+            retired.insert(c.to_owned());
+        }
+    }
+    channels.retain(|c| !retired.contains(c));
+    if channels.len() != before {
+        db.put("channels", &channels)?;
+    }
+    let batch = {
+        let mut st=sql(tx.prepare("SELECT rowid,id FROM vault WHERE rowid>? AND id GLOB 'transfer-*' ORDER BY rowid LIMIT 128"))?;
+        let rows = sql(st.query_map([cursor], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        }))?;
+        sql(rows.collect::<rusqlite::Result<Vec<_>>>())?
+    };
+    let mut next = 0;
+    for (row, key) in &batch {
+        next = *row;
+        let token = &key[9..];
+        if uuid::Uuid::parse_str(token).is_err() || active.contains(token) {
+            continue;
+        }
+        if let Ok(Some((expires, _, _))) = db.get::<(i64, Vec<String>, i64)>(key) {
+            if expires > 0 && expires.saturating_add(86400000) <= at {
+                sql(tx.execute("DELETE FROM vault WHERE id=?", [key]))?;
+            }
+        }
+    }
+    sql(tx.execute("DELETE FROM vault WHERE id GLOB 'auto-*' AND length(id)=41 AND NOT EXISTS(SELECT 1 FROM projects WHERE id=substr(vault.id,6))",[]))?;
+    sql(tx.commit())?;
+    Ok(if batch.len() == 128 { next } else { 0 })
+}
 pub fn poll(db: &Db, transfer: &str, cancel: bool) -> Res<serde_json::Value> {
     check(uuid::Uuid::parse_str(transfer).is_ok(), "Invalid transfer")?;
     let tx = crate::db::sql(rusqlite::Transaction::new_unchecked(
@@ -469,20 +633,26 @@ pub fn poll(db: &Db, transfer: &str, cancel: bool) -> Res<serde_json::Value> {
 }
 pub fn queue(db: &Db, items: Vec<Item>, project: String, policy: String) -> Res<String> {
     let transfer = id();
+    let tx = db.writer()?;
+    let prefs = db.prefs()?;
+    let scope = db.find(&project)?;
+    check(
+        !scope.archived && items.iter().all(|i| prefs.allows(i, &scope)),
+        "Transfer blocked",
+    )?;
     let mut batches = std::collections::HashMap::<String, Vec<Item>>::new();
     for i in items {
         batches.entry(channel(db, &i)?).or_default().push(i)
     }
-    let tx = crate::db::sql(rusqlite::Transaction::new_unchecked(
-        &db.0,
-        rusqlite::TransactionBehavior::Immediate,
-    ))?;
     check(batches.len() == 1, "Select one profile")?;
     for (channel, items) in batches {
         let k = format!("out-{channel}");
         check(
-            !db.get::<Message>(&k)?
-                .is_some_and(|m| !m.items.is_empty() && now() - m.time < 600000),
+            !db.get::<Message>(&k)?.is_some_and(|m| {
+                !m.items.is_empty()
+                    && m.states.iter().any(|s| pending(s))
+                    && now() - m.time < 600000
+            }),
             "Pending transfer",
         )?;
         if let Some(mut old) = db.get::<Message>(&k)? {
@@ -515,6 +685,100 @@ pub fn queue(db: &Db, items: Vec<Item>, project: String, policy: String) -> Res<
 mod tests {
     use super::*;
     #[test]
+    fn expired_receipts_are_bounded_without_touching_active_slots() -> Res<()> {
+        let db = Db::open(std::path::Path::new(":memory:"))?;
+        let at = now();
+        db.put("channels", &vec!["code"])?;
+        db.put("seen-code", &at)?;
+        db.put(
+            "code",
+            &Message {
+                time: at - 900001,
+                ..Default::default()
+            },
+        )?;
+        let m = Message {
+            time: at,
+            expires: at + 600000,
+            transfer: id(),
+            items: vec![Item::default()],
+            states: vec!["LaunchRequested".into()],
+            ..Default::default()
+        };
+        db.put("out-code", &m)?;
+        record(&db, &m)?;
+        let key = format!("transfer-{}", m.transfer);
+        db.put("unrelated", &true)?;
+        db.put("transfer-note", &true)?;
+        for _ in 0..140 {
+            let old = Message {
+                transfer: id(),
+                expires: at - 86400001,
+                ..Default::default()
+            };
+            record(&db, &old)?;
+        }
+        let next = retire(&db, at, 0)?;
+        assert!(next > 0);
+        assert_eq!(retire(&db, at, next)?, 0);
+        assert!(db.get::<Message>("code")?.is_none());
+        assert!(db.get::<Message>("out-code")?.is_some());
+        assert_eq!(db.get::<bool>("unrelated")?, Some(true));
+        assert_eq!(db.get::<bool>("transfer-note")?, Some(true));
+        let count: i64 =
+            db.0.query_row(
+                "SELECT count(*) FROM vault WHERE id GLOB 'transfer-*'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+        retire(&db, at + 600001, 0)?;
+        assert!(db.get::<Message>("out-code")?.is_none());
+        assert_eq!(
+            db.get::<(i64, Vec<String>, i64)>(&key)?.unwrap().1,
+            vec!["PartiallyRestored"]
+        );
+        retire(&db, at + 90000000, 0)?;
+        assert!(db.get::<(i64, Vec<String>, i64)>(&key)?.is_none());
+        Ok(())
+    }
+    #[test]
+    fn selective_revocation_keeps_slot_numbers() -> Res<()> {
+        let db = Db::open(std::path::Path::new(":memory:"))?;
+        let make = |host: &str| Item {
+            kind: "tab".into(),
+            name: "fixture".into(),
+            path: format!("https://{host}/"),
+            ..Default::default()
+        };
+        let items = vec![make("sub.x.com"), make("box.com")];
+        db.put("channels", &vec!["chrome-sample"])?;
+        db.put("seen-chrome-sample", &5i64)?;
+        let message = Message {
+            transfer: id(),
+            items,
+            states: vec!["WaitingForCompanion".into(); 2],
+            ..Default::default()
+        };
+        db.put("chrome-sample", &message)?;
+        db.put("out-chrome-sample", &message)?;
+        let prefs = Prefs {
+            skip: vec![],
+            exclude: vec!["X.COM".into()],
+            ..Default::default()
+        };
+        revalidate(&db, &prefs)?;
+        let inbox = db.get::<Message>("chrome-sample")?.unwrap();
+        assert_eq!(inbox.items.len(), 1);
+        let out = db.get::<Message>("out-chrome-sample")?.unwrap();
+        assert_eq!(out.states, vec!["Cancelled", "WaitingForCompanion"]);
+        assert!(out.items[0].path.is_empty());
+        assert_eq!(out.items[1], make("box.com"));
+        assert_eq!(db.get::<i64>("seen-chrome-sample")?, Some(5));
+        Ok(())
+    }
+    #[test]
     fn partial_ack_expiry_and_cancel() -> Res<()> {
         let db = Db::open(std::path::Path::new(":memory:"))?;
         db.put("channels", &vec!["code"])?;
@@ -526,8 +790,17 @@ mod tests {
             };
             3
         ];
-        let token = queue(&db, items.clone(), "p".into(), "allow".into())?;
-        assert!(queue(&db, items, "p".into(), "allow".into()).is_err());
+        let project = db.projects()?[0].id.clone();
+        assert!(queue(&db, items.clone(), project.clone(), "allow".into()).is_err());
+        db.put(
+            "prefs",
+            &Prefs {
+                skip: vec![],
+                ..Default::default()
+            },
+        )?;
+        let token = queue(&db, items.clone(), project.clone(), "allow".into())?;
+        assert!(queue(&db, items, project, "allow".into()).is_err());
         let mut msg = db.get::<Message>("out-code")?.unwrap();
         msg.states[0] = "Confirmed".into();
         msg.states[1] = "LaunchRequested".into();

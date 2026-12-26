@@ -26,6 +26,7 @@ export type Result = {
   nativeError?: string;
   actions?: string[];
   transfer?: string;
+  expires?: number;
   slot?: number;
 };
 export type Ledger = {
@@ -43,13 +44,65 @@ export function update(l: Ledger, index: number, result: Result) {
     last = prev.at(-1);
   if (
     !l.original.includes(index) ||
-    (last &&
-      (last.attempt > result.attempt ||
-        last.resource !== result.resource ||
-        (last.attempt === result.attempt &&
-          last.status !== "WaitingForCompanion")))
+    !Number.isSafeInteger(result.attempt) ||
+    result.attempt < 1
   )
     return l;
+  if (last) {
+    if (
+      last.resource !== result.resource ||
+      result.attempt < last.attempt ||
+      success(last) ||
+      partial(last)
+    )
+      return l;
+    if (result.attempt === last.attempt) {
+      if (last.status === "Failed" && last.transfer) {
+        if (
+          result.transfer !== last.transfer ||
+          result.slot !== last.slot ||
+          ![
+            "Confirmed",
+            "PartiallyRestored",
+            "Skipped",
+            "WaitingForCompanion",
+          ].includes(result.status)
+        )
+          return l;
+      } else if (last.status === "WaitingForCompanion") {
+        if (
+          result.transfer !== last.transfer ||
+          result.slot !== last.slot ||
+          ![
+            "Confirmed",
+            "Failed",
+            "Skipped",
+            "Cancelled",
+            "PartiallyRestored",
+          ].includes(result.status)
+        )
+          return l;
+      } else if (last.status === "Pending") {
+        if (result.status === "Pending") return l;
+      } else if (["LaunchRequested", "ProcessStarted"].includes(last.status)) {
+        if (
+          !success(result) &&
+          !partial(result) &&
+          result.status !== "Failed" &&
+          !(
+            last.status === "LaunchRequested" &&
+            result.status === "ProcessStarted"
+          )
+        )
+          return l;
+      } else return l;
+    } else if (
+      result.attempt !== last.attempt + 1 ||
+      last.status === "WaitingForCompanion" ||
+      last.status === "Pending"
+    )
+      return l;
+  } else if (result.attempt !== 1) return l;
   return { ...l, history: { ...l.history, [index]: [...prev, result] } };
 }
 export function success(v?: Result) {
@@ -60,9 +113,35 @@ export function success(v?: Result) {
       "WindowDetected",
       "WindowReused",
       "PositionConfirmed",
-      "PositionApproximate",
     ].includes(v.status)
   );
+}
+function partial(v: Result) {
+  return v.status === "PositionApproximate" || v.status === "PartiallyRestored";
+}
+export function counts(l: Ledger) {
+  const totals = {
+    Confirmed: 0,
+    PartiallyRestored: 0,
+    Unconfirmed: 0,
+    Pending: 0,
+    Failed: 0,
+    Skipped: 0,
+    Cancelled: 0,
+  };
+  for (const n of l.original) {
+    const v = l.history[n]?.at(-1);
+    if (!v || v.status === "WaitingForCompanion" || v.status === "Pending")
+      totals.Pending++;
+    else if (success(v)) totals.Confirmed++;
+    else if (partial(v)) totals.PartiallyRestored++;
+    else if (v.status === "LaunchRequested" || v.status === "ProcessStarted")
+      totals.Unconfirmed++;
+    else if (v.status === "Cancelled" || v.status === "Skipped")
+      totals[v.status]++;
+    else totals.Failed++;
+  }
+  return totals;
 }
 export function complete(l: Ledger) {
   return (
@@ -80,21 +159,12 @@ export function subset(l: Ledger, op: (typeof retries)[number]) {
   return l.original.filter((n) => {
     const v = l.history[n]?.at(-1);
     if (op === "Resume cancelled") return v?.status === "Cancelled";
-    if (!v || v.status === "Skipped") return op === "Restore remaining";
-    if (
-      success(v) ||
-      v.status === "Cancelled" ||
-      v.status === "WaitingForCompanion"
-    )
-      return false;
+    if (op === "Retry unconfirmed")
+      return v?.status === "LaunchRequested" || v?.status === "ProcessStarted";
     return (
-      op === "Restore remaining" ||
-      (op === "Retry failed"
-        ? v.status === "Failed"
-        : op === "Retry unconfirmed" &&
-          ["PartiallyRestored", "ProcessStarted", "LaunchRequested"].includes(
-            v.status,
-          ))
+      (v?.status === "Failed" &&
+        (op === "Retry failed" || op === "Restore remaining")) ||
+      (op === "Restore remaining" && (!v || v.status === "Skipped"))
     );
   });
 }

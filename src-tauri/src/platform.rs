@@ -530,6 +530,31 @@ pub fn scan_scoped(db: &Db, p: &Project, prefs: &Prefs, automatic: bool) -> Res<
     }
     Ok(out)
 }
+pub fn open_data_folder() -> Res<()> {
+    let path = crate::bridge::home()?;
+    check(
+        path.symlink_metadata().is_ok_and(|m| m.is_dir()),
+        "Unsafe directory",
+    )?;
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(path.to_str().ok_or("Invalid destination")?).as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    check(result as isize > 32, "Cannot open data folder")
+}
+pub fn current_source(db: &Db, i: &Item) -> bool {
+    trusted(db, i).is_ok_and(|path| {
+        windows()
+            .into_iter()
+            .any(|w| Path::new(&w.path) == path && Some(&w.layout) == i.layout.as_ref())
+    })
+}
 pub fn screenshot(db: &Db, i: &Item, p: &Project) -> Res<String> {
     let prefs = db.prefs()?;
     check(

@@ -32,7 +32,8 @@ import {
   blankProject,
 } from "./model";
 import { t } from "./locale";
-import { Backups, Connections } from "./Support";
+import { StorageManager, Connections } from "./Support";
+import { Wallpaper } from "./Wallpaper";
 import logo from "./assets/logo.svg";
 const sections = [
   "General",
@@ -141,11 +142,7 @@ export function Welcome() {
       {step === 2 && (
         <>
           <ShieldCheck className="success" />
-          <p>
-            {t(
-              "Metadata stays on this PC, protected by your Windows account. Anyone using your unlocked account can access it.",
-            )}
-          </p>
+          <p>{t("Local account privacy")}</p>
           <Field
             label="Exclusions"
             multi
@@ -190,12 +187,15 @@ export function Settings() {
   const [section, choose] = useState<string>(
     page === "Settings" ? get().section || "General" : page,
   );
+  const [preview, showPreview] = useState<string>();
+  const [initial, snapshot] = useState(lib!.prefs);
   const [p, change] = useState(lib!.prefs),
     [project, pick] = useState(current().id),
     [epoch, renew] = useState(0),
     [extension, ext] = useState(""),
     [browser, browse] = useState("chrome");
-  const pr = lib!.projects.find((x) => x.id === project)!;
+  const pr = lib!.projects.find((x) => x.id === project) ?? current();
+  const [baseProject, base] = useState(pr);
   const [models, detected] = useState<string[]>([]);
   const [interval, every] = useState(pr.auto);
   const [schedule, showSchedule] = useState<{
@@ -230,18 +230,50 @@ export function Settings() {
   const bool = (key: keyof Prefs, label: string) => (
     <Toggle label={label} on={!!p[key]} change={(v) => patch({ [key]: v })} />
   );
-  const accent = p.accent === "#8476fa" ? "#108575" : p.accent;
+  const accent = p.accent;
   const glass =
     !p.theme.startsWith("Solid") && p.material !== false && !p.performance;
-  const conflict = new Set(p.shortcuts).size < 6;
+  const globalActions = p.globals ?? [0, 1, 2];
+  const shortcuts = [...p.shortcuts, p.assistantKey ?? "Ctrl+Shift+A"];
+  const conflict = new Set(shortcuts.map((k) => k.toLowerCase())).size !== 7;
+  const dirty =
+    JSON.stringify(p) !== JSON.stringify(initial) ||
+    interval !== baseProject.auto;
+  useEffect(() => {
+    set({ dirtySettings: dirty });
+    return () => set({ dirtySettings: false });
+  }, [dirty]);
+  const invalid =
+    (p.ollamaPort ?? 11434) < 1024 ||
+    (p.ollamaPort ?? 11434) > 65535 ||
+    !Number.isInteger(interval) ||
+    interval < 0 ||
+    interval > 10080;
+  function reset() {
+    const live = get().lib!;
+    const updated = live.projects.find((x) => x.id === project) ?? current();
+    showPreview(undefined);
+    snapshot(live.prefs);
+    change(live.prefs);
+    base(updated);
+    every(updated.auto);
+    pick(updated.id);
+  }
   async function apply() {
-    if (section === "Auto save" && interval > 0 && !p.approved)
+    if (interval !== baseProject.auto && interval > 0 && !p.approved)
       throw t("Approve capture preferences first");
-    if (section === "Auto save" && interval > 0 && !schedule?.usable)
+    if (interval !== baseProject.auto && interval > 0 && !baseProject.scope)
       throw t("Configure scope");
-    await preference(p);
-    if (section === "Auto save")
-      await mutate("project", { project: { ...pr, auto: interval } });
+    await mutate("preferences", {
+      expected: initial,
+      prefs: p,
+      schedule:
+        interval === baseProject.auto
+          ? null
+          : [project, baseProject.updated, interval],
+    });
+    reset();
+    if (p.hideAssistant) set({ assistant: false, topic: undefined });
     toast("Settings saved");
   }
   return (
@@ -266,10 +298,15 @@ export function Settings() {
       <section className="stack panel">
         <div className="row">
           <h2 className="grow">{t(section)}</h2>
+          {dirty && <small role="status">{t("Unsaved changes")}</small>}
+          {(dirty ||
+            JSON.stringify(initial) !== JSON.stringify(lib!.prefs)) && (
+            <button onClick={reset}>{t("Revert")}</button>
+          )}
           {section !== "Help" && (
             <button
               className="primary"
-              disabled={conflict}
+              disabled={conflict || invalid}
               onClick={() => run(apply)}
             >
               <Save />
@@ -328,6 +365,71 @@ export function Settings() {
                 </label>
               ))}
             </fieldset>
+            <div className="row wrap">
+              <button
+                className="surface"
+                disabled={!glass}
+                onClick={() =>
+                  run(async () => {
+                    const [wallpaper, jpeg] =
+                      await api<[string, string]>("pickBackground");
+                    showPreview(jpeg);
+                    patch({ wallpaper });
+                  })
+                }
+              >
+                {t("Local background")}
+              </button>
+              <button
+                onClick={() => {
+                  showPreview(undefined);
+                  patch({
+                    wallpaper: "",
+                    brightness: 100,
+                    soften: 0,
+                    fit: "cover",
+                    wallpaperOpacity: 75,
+                  });
+                }}
+              >
+                {t("Reset")}
+              </button>
+            </div>
+            {glass && p.wallpaper && (
+              <>
+                <div className="wallPreview">
+                  <Wallpaper p={p} preview={preview} />
+                </div>
+                <Choice
+                  label="Image placement"
+                  items={["cover", "contain", "center"]}
+                  value={p.fit ?? "cover"}
+                  change={(fit) => patch({ fit })}
+                />
+                {(
+                  [
+                    ["brightness", 40, 120, 100],
+                    ["wallpaperOpacity", 0, 100, 75],
+                    ["soften", 0, 8, 0],
+                  ] as const
+                ).map(([key, min, max, d]) => (
+                  <label className="row materialSlider" key={key}>
+                    <span className="grow">{t(key)}</span>
+                    <input
+                      type="range"
+                      min={min}
+                      max={max}
+                      value={p[key] ?? d}
+                      onChange={(e) => patch({ [key]: +e.target.value })}
+                    />
+                    <output>
+                      {p[key] ?? d}
+                      {key === "soften" ? "px" : "%"}
+                    </output>
+                  </label>
+                ))}
+              </>
+            )}
             <Toggle
               label="Transparency"
               on={p.material !== false}
@@ -406,6 +508,7 @@ export function Settings() {
             )}
             {bool("reuse", "Reuse open windows")}
             {bool("confirm", "Confirm before opening")}
+            {bool("safety", "Offer a quick save before restore")}
             <Field
               type="number"
               label="Delay (ms)"
@@ -420,6 +523,7 @@ export function Settings() {
               value={project}
               change={(id) => {
                 pick(id);
+                base(lib!.projects.find((v) => v.id === id)!);
                 every(lib!.projects.find((v) => v.id === id)!.auto);
               }}
             />
@@ -498,11 +602,7 @@ export function Settings() {
               value={(p.allow ?? []).join("\n")}
               change={(v) => patch({ allow: v ? v.split("\n") : [] })}
             />
-            <p>
-              {t(
-                "Metadata stays on this PC, protected by your Windows account. Anyone using your unlocked account can access it.",
-              )}
-            </p>
+            <p>{t("Local account privacy")}</p>
             <Types p={p} patch={patch} />
             <Field
               label="Exclusions"
@@ -566,17 +666,36 @@ export function Settings() {
         {section === "Shortcuts" && (
           <>
             {bool("global", "Global shortcuts")}
-            {p.shortcuts.map((key, i) => (
-              <label className="row" key={i}>
-                <span className="grow">{t(names[i])}</span>
+            {shortcuts.map((key, i) => (
+              <div className="row" key={i}>
+                <span className="grow">{t(names[i] ?? "Assistant")}</span>
+                {(i < 3 || i === 6) && (
+                  <input
+                    type="checkbox"
+                    aria-label={
+                      t("Global shortcuts") + " · " + t(names[i] ?? "Assistant")
+                    }
+                    disabled={!p.global || (i === 6 && p.hideAssistant)}
+                    checked={globalActions.includes(i)}
+                    onChange={() =>
+                      patch({ globals: toggle(globalActions, i) })
+                    }
+                  />
+                )}
                 <input
                   className="key"
+                  aria-label={t(names[i] ?? "Assistant")}
                   readOnly
                   value={key}
                   onKeyDown={(e) => {
                     if ((e.ctrlKey || e.altKey) && e.key.length === 1) {
                       e.stopPropagation();
                       e.preventDefault();
+                      if (!keyName(e.nativeEvent)) return;
+                      if (i === 6) {
+                        patch({ assistantKey: keyName(e.nativeEvent) });
+                        return;
+                      }
                       patch({
                         shortcuts: p.shortcuts.map((k, n) =>
                           i === n ? keyName(e.nativeEvent) : k,
@@ -585,19 +704,25 @@ export function Settings() {
                     }
                   }}
                 />
-              </label>
+              </div>
             ))}
             {conflict && <p className="warning">{t("Shortcut conflict")}</p>}
-            <button onClick={() => patch({ shortcuts: defaults })}>
+            <button
+              onClick={() =>
+                patch({
+                  shortcuts: defaults,
+                  globals: [0, 1, 2],
+                  assistantKey: "Ctrl+Shift+A",
+                })
+              }
+            >
               {t("Reset")}
             </button>
           </>
         )}
         {section === "Storage" && (
           <>
-            <h3>SQLite · {(lib!.bytes / 1048576).toFixed(2)} MB</h3>
-            <small className="path">%LOCALAPPDATA%\\app.checkpoint.local</small>
-            <Backups />
+            <StorageManager />
             <div className="pair">
               <Field
                 type="number"
@@ -612,17 +737,7 @@ export function Settings() {
                 change={(v) => patch({ backupKeep: +v })}
               />
             </div>
-            <button
-              className="surface"
-              onClick={() =>
-                run(async () => {
-                  await api("backup");
-                  toast("Done");
-                })
-              }
-            >
-              {t("Create backup")}
-            </button>
+
             <button className="surface" onClick={() => modal("import")}>
               {t("Import")}
             </button>
@@ -630,6 +745,11 @@ export function Settings() {
         )}
         {section === "AI Assistant" && (
           <>
+            <Toggle
+              label="Show assistant"
+              on={!p.hideAssistant}
+              change={(v) => patch({ hideAssistant: !v })}
+            />
             <Choice
               label="Provider"
               value={p.ai ?? "offline"}
@@ -647,11 +767,14 @@ export function Settings() {
                 change={(model) => patch({ model })}
               />
             )}
-            <Field
-              label="Assistant shortcut"
-              value={p.assistantKey ?? "Ctrl+Shift+A"}
-              change={(assistantKey) => patch({ assistantKey })}
-            />
+            {p.ai === "ollama" && (
+              <Field
+                type="number"
+                label="Ollama port"
+                value={String(p.ollamaPort ?? 11434)}
+                change={(value) => patch({ ollamaPort: Number(value) })}
+              />
+            )}
             {p.ai !== "offline" && (
               <Field
                 label="First response seconds"
@@ -664,7 +787,12 @@ export function Settings() {
               <>
                 <button
                   className="surface"
-                  disabled={lib!.prefs.ai !== "ollama" || p.privacy}
+                  disabled={
+                    lib!.prefs.ai !== "ollama" ||
+                    p.privacy ||
+                    dirty ||
+                    p.hideAssistant
+                  }
                   onClick={() =>
                     run(async () => detected(await api<string[]>("models")))
                   }
@@ -703,12 +831,21 @@ export function Settings() {
             )}
             {bool("history", "Session history")}
             <button
+              onClick={() => window.dispatchEvent(new Event("clear-chat"))}
+            >
+              {t("Remove history")}
+            </button>
+            <button
               className="surface"
+              disabled={dirty || p.privacy || p.hideAssistant}
               onClick={() =>
                 run(async () => {
-                  await apply();
-                  go("Assistant");
-                  set({ topic: "Test connection" });
+                  if (
+                    p.ai !== "offline" &&
+                    !(await ask(t("Test provider permission") + " · " + p.ai))
+                  )
+                    return;
+                  toast(await api<string>("testProvider"));
                 })
               }
             >
@@ -719,7 +856,7 @@ export function Settings() {
         )}
         {(section === "Help" || section === "About") && (
           <>
-            <h3>Checkpoint 0.3.0</h3>
+            <h3>Checkpoint 0.3.1</h3>
             <button className="surface" onClick={() => go("Assistant")}>
               {t("Assistant")}
             </button>
@@ -739,11 +876,7 @@ export function Settings() {
                 "Send tabs or editors from a companion within 15 minutes, then refresh.",
               )}
             </p>
-            <p>
-              {t(
-                "Metadata stays on this PC, protected by your Windows account. Anyone using your unlocked account can access it.",
-              )}
-            </p>
+            <p>{t("Local account privacy")}</p>
             <p>README.md · SECURITY.md · docs/limitations.md</p>
             <button onClick={() => modal("welcome")}>
               <ArrowLeft />
@@ -770,6 +903,8 @@ function Removal() {
     "history",
     "credentials",
     "backups",
+    "companion",
+    "diagnostics",
     "registrations",
     "all",
   ];
@@ -842,6 +977,7 @@ function Removal() {
             )
               return;
             await mutate("clear", { parts });
+            set({ dirtySettings: false });
             if (all || parts.includes("settings"))
               localStorage.removeItem("inspection");
             if (all || parts.includes("history"))

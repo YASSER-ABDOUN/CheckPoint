@@ -6,11 +6,37 @@ chrome.storage.local
   .get("blocked")
   .then((r) => (el("exclude").value = r.blocked || ""));
 function safe(value, mode = el("mode").value) {
+  return reviewUrl(value, mode, el("exclude").value.split(","))[0];
+}
+function reviewUrl(value, mode, rules = []) {
   try {
-    if (/[\\\p{Cc}]/u.test(value)) return null;
-    const u = new URL(value);
-    if (!["http:", "https:"].includes(u.protocol) || u.username || u.password)
-      return null;
+    if (
+      /[\\\p{Cc}]/u.test(value) ||
+      encodeURI(value).replace(/%../g, "x").length > 4096
+    )
+      return [null, "malformed"];
+    let u;
+    try {
+      u = new URL(value);
+    } catch {
+      return [null, "malformed"];
+    }
+    if (!["http:", "https:"].includes(u.protocol)) return [null, "protocol"];
+    const host = u.hostname.replace(/\.+$/, "");
+    if (
+      rules.some((rule) => {
+        const name = rule.trim().replace(/^\*?\.|\.+$/g, "");
+        if (!name || /[@/?#]/.test(name)) return false;
+        try {
+          const d = new URL("https://" + name).hostname;
+          return host === d || host.endsWith("." + d);
+        } catch {
+          return false;
+        }
+      })
+    )
+      return [null, "excluded"];
+    if (u.username || u.password) return [null, "sensitive"];
     if (mode === "balanced") {
       const pairs = [...u.searchParams].filter(([key]) =>
         ["page", "q", "sort", "lang", "v", "t"].includes(key),
@@ -20,13 +46,24 @@ function safe(value, mode = el("mode").value) {
     } else if (mode !== "full") u.search = "";
     if (mode !== "full") u.hash = "";
     const decoded = decodeURIComponent(u.pathname);
+    let checked = decoded;
+    if (
+      host === "github.com" &&
+      /^\/[^/]+\/[^/]+\/commit\/[a-f0-9]{40}\/?$/i.test(decoded)
+    )
+      checked = decoded.split("/").slice(0, 4).join("/");
+    if (
+      ["www.npmjs.com", "npmjs.com"].includes(host) &&
+      /^\/package\/@[^/]+\/[^/]+\/?$/.test(decoded)
+    )
+      checked = decoded.replace("@", "");
     if (
       decoded.split("/").length !== u.pathname.split("/").length ||
       u.href.length > 4096 ||
       [...u.searchParams.keys()].some((k) => k.toLowerCase() === "code") ||
       [
         u.hostname,
-        decoded,
+        checked,
         decodeURIComponent(u.hash),
         ...[...u.searchParams].flat(),
       ].some((s) =>
@@ -35,15 +72,10 @@ function safe(value, mode = el("mode").value) {
         ),
       )
     )
-      return null;
-    const blocked = el("exclude")
-      .value.split(",")
-      .map((v) => v.toLowerCase().trim())
-      .filter(Boolean);
-    if (blocked.some((v) => u.hostname.includes(v))) return null;
-    return u.href;
+      return [null, "sensitive"];
+    return [u.href, null];
   } catch {
-    return null;
+    return [null, "sensitive"];
   }
 }
 async function message(data) {
@@ -115,7 +147,7 @@ async function review(restore) {
     delivery = await message({ op: "restore" });
     items = delivery.items.filter(
       (i, n) =>
-        delivery.states[n] === "WaitingForCompanion" &&
+        ["WaitingForCompanion", "Failed"].includes(delivery.states[n]) &&
         safe(i.path, i.privacy) === i.path,
     );
   } else {
@@ -141,7 +173,15 @@ async function review(restore) {
           window: w.id,
           pinned: tab.pinned,
           active: tab.active,
-          group: group ? group.id + "|" + (group.title || "").slice(0, 50) : "",
+          group: group
+            ? group.id +
+              ":" +
+              group.color +
+              ":" +
+              Number(group.collapsed) +
+              "|" +
+              (group.title || "").slice(0, 50)
+            : "",
         });
       }
     }
@@ -181,7 +221,8 @@ el("confirm").onclick = handle(async () => {
               .map((t) => t.url)
           : [],
       );
-    let failures = 0;
+    const failed = [];
+    let partial = 0;
     for (const wid of new Set(selected.map((i) => i.window))) {
       let win;
       const groups = new Map(),
@@ -191,7 +232,10 @@ el("confirm").onclick = handle(async () => {
           transfer: delivery.transfer,
           slot: delivery.items.indexOf(i),
         };
-        await message({ op: "begin", ...fields });
+        await message({
+          op: delivery.states?.[fields.slot] === "Failed" ? "retry" : "begin",
+          ...fields,
+        });
         let status = "Failed";
         try {
           if (
@@ -233,7 +277,9 @@ el("confirm").onclick = handle(async () => {
                   createProperties: { windowId: win.id },
                 });
                 groups.set(i.group, groupId);
+                const [, color, collapsed] = i.group.split("|")[0].split(":");
                 await chrome.tabGroups.update(groupId, {
+                  ...(color ? { color, collapsed: collapsed === "1" } : {}),
                   title: i.group.split("|").slice(1).join("|"),
                 });
               } else await chrome.tabs.group({ groupId, tabIds: [id] });
@@ -241,16 +287,43 @@ el("confirm").onclick = handle(async () => {
             status = "Confirmed";
           }
         } catch {
-          failures++;
+          if (status === "Failed") failed.push(i);
+          else partial++;
         }
         await message({ op: "ack", ...fields, status });
+        if (delivery.states) delivery.states[fields.slot] = status;
       }
     }
-    if (failures) {
-      el("status").textContent = failures + " tabs need review in Checkpoint.";
+    if (failed.length || partial) {
+      items = failed;
+      display();
+      el("confirm").disabled = !failed.length;
+      el("confirm").textContent = "Retry failed tabs";
+      for (const input of el("items").querySelectorAll("input"))
+        input.checked = true;
+      el("status").textContent =
+        failed.length +
+        " failed · " +
+        partial +
+        " opened with incomplete layout.";
       return;
     }
-  } else await message({ op: "capture", items: selected });
+  } else {
+    const { accepted, rejected, excluded } = await message({
+      op: "capture",
+      items: selected,
+    });
+    items = [];
+    display();
+    el("status").textContent =
+      accepted +
+      " sent · " +
+      rejected +
+      " rejected · " +
+      excluded +
+      " excluded. Refresh the capture preview.";
+    return;
+  }
   items = [];
   display();
   el("status").textContent = restoring

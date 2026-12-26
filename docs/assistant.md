@@ -1,5 +1,8 @@
 # Checkpoint Assistant
 
+Use Show assistant to hide the button and panel, then Apply. Restore it from Settings → AI Assistant. Shortcut recording is under Shortcuts. For optional providers, Apply first. Test connection asks permission to fetch the provider's model catalog without sending a question or workspace data. Offline mode stays local. A catalog response cannot establish that a later answer will succeed. Provider errors, empty replies and interrupted streams are surfaced. Privacy mode cancels outstanding requests.
+
+
 Click the small cube near the bottom corner or press Ctrl+Shift+A. The panel stays available across views. Escape minimizes it. Use the square to stop, X to close, the plus to start a conversation and History to clear it. Enter starts a search or prepares a request. Shift+Enter inserts a line. The shortcut setting uses key names like Ctrl+Shift+A. Avoid collisions with other shortcuts.
 
 Offline mode searches bundled articles using keywords, synonyms, normalized Arabic, French accents, fuzzy matches and error codes. It works without internet, credentials or a model. Search for CP-205, Claude or browser integration. Article links take you to settings. The assistant cannot launch applications, run commands or edit your files.

@@ -10,7 +10,10 @@ async function restore(policy, existing = false, failWindow = 0) {
   const controls = {
     confirm: {},
     status: {},
-    items: { children: items.map(() => ({ firstChild: { checked: true } })) },
+    items: {
+      querySelectorAll: () => [],
+      children: items.map(() => ({ firstChild: { checked: true } })),
+    },
   };
   const chrome = {
     tabs: {

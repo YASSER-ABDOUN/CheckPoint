@@ -8,17 +8,72 @@ use crate::{
 use serde_json::{json, Value};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-fn due(db: &Db, key: &str, minutes: u32) -> Res<bool> {
-    if minutes == 0 {
-        return Ok(false);
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct BackupTimer {
+    attempt: i64,
+    success: i64,
+    next: i64,
+    retry: i64,
+    failures: u32,
+    hours: u32,
+}
+pub fn backup_state(db: &Db) -> Res<BackupTimer> {
+    Ok(db.get("backup-timer")?.unwrap_or_default())
+}
+impl BackupTimer {
+    fn record(&mut self, at: i64, ok: bool) {
+        self.attempt = at;
+        if ok {
+            self.success = at;
+            self.failures = 0;
+            self.retry = 0;
+            self.next = at + i64::from(self.hours) * 3600000;
+        } else {
+            self.failures = self.failures.saturating_add(1);
+            self.retry = at + (60000_i64 << (self.failures - 1).min(6)).min(3600000);
+        }
     }
-    let current = now();
-    let last = db.get::<i64>(key)?;
-    if last.is_none() || last.is_some_and(|v| v > current) {
-        db.put(key, &current)?;
-        return Ok(false);
+}
+fn backup_tick(db: &Db, app: &AppHandle, hours: u32) -> Res<()> {
+    let mut timer = backup_state(db)?;
+    let at = now();
+    let interval = i64::from(hours) * 3600000;
+    if timer.hours != hours || timer.next > at + interval || timer.attempt > at {
+        timer.hours = hours;
+        timer.retry = 0;
+        timer.failures = 0;
+        timer.next = if hours == 0 { 0 } else { at + interval };
+        return db.put("backup-timer", &timer);
     }
-    Ok(current - last.unwrap_or(current) >= minutes as i64 * 60000)
+    if hours == 0 || at < timer.retry.max(timer.next) {
+        return Ok(());
+    }
+    let result = backup::snapshot(db, true);
+    timer.record(now(), result.is_ok());
+    db.put("backup-timer", &timer)?;
+    if timer.failures <= 1 {
+        finish(app, db, "last-backup-attempt", result, "CP-303")?;
+    }
+    Ok(())
+}
+#[test]
+fn backup_retries_do_not_postpone_success() {
+    let mut t = BackupTimer {
+        hours: 24,
+        ..Default::default()
+    };
+    t.record(100, true);
+    let due = t.next;
+    t.record(due, false);
+    assert_eq!(t.retry, due + 60000);
+    assert_eq!(t.success, 100);
+    t.record(t.retry, false);
+    assert_eq!(t.failures, 2);
+    assert_eq!(t.retry, due + 180000);
+    t.record(t.retry, true);
+    assert_eq!(t.retry, 0);
+    assert_eq!(t.failures, 0);
+    assert_eq!(t.next, t.success + 86400000);
 }
 fn finish(app: &AppHandle, db: &Db, key: &str, result: Res<()>, fallback: &str) -> Res<()> {
     let code = match result {
@@ -73,15 +128,7 @@ pub fn state(db: &Db, p: &Project) -> Res<Value> {
 fn tick(app: &AppHandle) -> Res<()> {
     let db = db()?;
     let prefs = db.prefs()?;
-    if prefs.backup_hours > 0 && due(&db, "last-backup", prefs.backup_hours.saturating_mul(60))? {
-        finish(
-            app,
-            &db,
-            "last-backup",
-            backup::snapshot(&db, true),
-            "CP-303",
-        )?;
-    }
+    backup_tick(&db, app, prefs.backup_hours)?;
     if !prefs.approved || prefs.paused || prefs.privacy {
         return Ok(());
     }
@@ -118,11 +165,26 @@ fn tick(app: &AppHandle) -> Res<()> {
     Ok(())
 }
 pub fn start(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        if tick(&app).is_err() {
-            let _ = app.emit("scheduled", "CP-302");
-        }
-        std::thread::sleep(Duration::from_secs(30));
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(move || {
+            let mut next = 0;
+            let mut cursor = 0;
+            loop {
+                let at = now();
+                backup::expire_previews(at);
+                if cursor > 0 || at >= next || next > at + 600000 {
+                    if let Ok(row) = db().and_then(|db| retire(&db, at, cursor)) {
+                        cursor = row;
+                    }
+                    next = at + 600000;
+                }
+                if tick(&app).is_err() {
+                    let _ = app.emit("scheduled", "CP-302");
+                }
+                std::thread::sleep(Duration::from_secs(30));
+            }
+        });
     });
 }
 pub fn report(db: &Db) -> Res<Value> {
@@ -139,7 +201,7 @@ pub fn report(db: &Db) -> Res<Value> {
         .and_then(|k| k.get_value::<String, _>("CurrentBuildNumber"))
         .unwrap_or_default();
     Ok(
-        json!({"capabilities":crate::capabilities::report(),"version":env!("CARGO_PKG_VERSION"),"windowsBuild":os,"webview":tauri::webview_version().ok(),"healthy":backup::integrity(db).is_ok(),"bytes":bytes,"integrations":connections(db)?,"lastAuto":db.get::<i64>("last-auto")?,"errors":db.get::<Vec<(i64,String)>>("failures")?.unwrap_or_default()}),
+        json!({"backupTimer":backup_state(db)?,"capabilities":crate::capabilities::report(),"version":env!("CARGO_PKG_VERSION"),"windowsBuild":os,"webview":tauri::webview_version().ok(),"healthy":backup::integrity(db).is_ok(),"bytes":bytes,"integrations":connections(db)?,"backupTimer":backup_state(db)?,"lastAuto":db.get::<i64>("last-auto")?,"errors":db.get::<Vec<(i64,String)>>("failures")?.unwrap_or_default()}),
     )
 }
 

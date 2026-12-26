@@ -50,7 +50,9 @@ try {
         } finally {
             $child.Refresh()
             if (!$child.HasExited) {
-                $null = $child.CloseMainWindow()
+                # Close only the new WebView2 host window owned by this fixture.
+                $window = [System.Windows.Automation.AutomationElement]::FromHandle($child.MainWindowHandle)
+                $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
                 if (!$child.WaitForExit(20000)) {throw 'Close the isolated test window before continuing.'}
             }
         }

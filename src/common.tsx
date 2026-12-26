@@ -1,4 +1,10 @@
-import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import {
+  useState,
+  useEffect,
+  useRef,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import {
   AppWindow,
   Folder,
@@ -126,6 +132,40 @@ export function Field({
         />
       )}
     </label>
+  );
+}
+export function Passphrases({
+  value,
+  setValue,
+  confirm,
+  repeat,
+}: {
+  value: string;
+  setValue: (value: string) => void;
+  confirm?: string;
+  repeat: (value: string) => void;
+}) {
+  const [shown, toggle] = useState(false);
+  const type = shown ? "text" : "password";
+  return (
+    <>
+      <Field label="Passphrase" type={type} value={value} change={setValue} />
+      {confirm !== undefined && (
+        <Field
+          label="Confirm passphrase"
+          type={type}
+          value={confirm}
+          change={repeat}
+        />
+      )}
+      <Toggle label="Show passphrase" on={shown} change={toggle} />
+      <small>{t("Passphrase guidance")}</small>
+      {confirm && value !== confirm && (
+        <p className="warning" role="alert">
+          {t("Passphrases differ")}
+        </p>
+      )}
+    </>
   );
 }
 export function Toggle({

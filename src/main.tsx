@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useEffect, useState } from "react";
+import { Component, type ReactNode, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   House,
@@ -43,6 +43,7 @@ import {
   run,
   pages,
   travel,
+  canTravel,
   findRows,
   loadRows,
   toast,
@@ -51,6 +52,7 @@ import {
   visible,
   type Page,
 } from "./store";
+import { Wallpaper } from "./Wallpaper";
 import { keyName, direction, fuzzy } from "./model";
 import { SymbolIcon, Box, Confirmation, Loading } from "./common";
 import { Capture, Transfer, Saved, ProjectDialog } from "./Capture";
@@ -63,29 +65,29 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "./style.css";
 import "./material.css";
-const links = [
-  House,
-  Layers,
-  FolderKanban,
-  Star,
-  History,
-  Trash2,
-  Plug,
-  Cog,
-  CircleHelp,
-  ShieldCheck,
-  Archive,
-  BookOpen,
-  Activity,
-  HardDrive,
-];
+const links: Record<Page, typeof House> = {
+  Home: House,
+  "All Checkpoints": Layers,
+  Projects: FolderKanban,
+  Favorites: Star,
+  Timeline: History,
+  "Recently Deleted": Trash2,
+  Integrations: Plug,
+  Settings: Cog,
+  Help: CircleHelp,
+  Privacy: ShieldCheck,
+  Archived: Archive,
+  Assistant: BookOpen,
+  Diagnostics: Activity,
+  Storage: HardDrive,
+};
 function Sidebar() {
   const { lib, page, project } = useApp(),
     p = lib!.prefs;
   const [menu, setMenu] = useState("");
   const target = lib!.projects.find((p) => p.id === menu);
   function link(name: Page) {
-    const Icon = links[pages.indexOf(name)];
+    const Icon = links[name];
     return (
       <button
         key={name}
@@ -114,15 +116,17 @@ function Sidebar() {
           <span className="grow">{t("Search")}</span>
           {!p.collapsed && <kbd>{p.shortcuts[3]}</kbd>}
         </button>
-        {[
-          pages[0],
-          pages[1],
-          pages[3],
-          pages[4],
-          pages[2],
-          pages[10],
-          pages[5],
-        ].map(link)}
+        {(
+          [
+            "Home",
+            "All Checkpoints",
+            "Favorites",
+            "Timeline",
+            "Projects",
+            "Archived",
+            "Recently Deleted",
+          ] as Page[]
+        ).map(link)}
       </nav>
       <div className="row label">
         <span className="grow">{t("Projects")}</span>
@@ -183,7 +187,7 @@ function Sidebar() {
             <button onClick={() => setMenu("")}>{t("Close")}</button>
           </div>
         )}
-        {[pages[6], pages[7], pages[8]].map(link)}
+        {(["Integrations", "Settings", "Help"] as Page[]).map(link)}
         <button
           className="privacy"
           title={t("Privacy")}
@@ -373,21 +377,46 @@ function App() {
     const unsubscribe = listen<string>("action", (e) => action(e.payload));
     const keys = (e: KeyboardEvent) => {
       const { lib, dialog } = get();
-      if (!lib || dialog || e.repeat) return;
-      if (keyName(e) === (lib.prefs.assistantKey ?? "Ctrl+Shift+A")) {
+      if (
+        !lib ||
+        dialog ||
+        get().ask ||
+        e.repeat ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.key === "Process"
+      )
+        return;
+      const global = (n: number) =>
+        lib.prefs.global && (lib.prefs.globals ?? [0, 1, 2]).includes(n);
+      if (
+        e.target instanceof HTMLElement &&
+        e.target.closest("input,textarea,select,[contenteditable=true]") &&
+        e.key !== "Escape"
+      )
+        return;
+      if (
+        !lib.prefs.hideAssistant &&
+        !global(6) &&
+        keyName(e) === (lib.prefs.assistantKey ?? "Ctrl+Shift+A")
+      ) {
         e.preventDefault();
         set({ assistant: !get().assistant });
         return;
       }
       if (e.key === "Escape") {
-        if (get().assistant) set({ assistant: false });
-        else set({ query: "" });
+        if (get().assistant) {
+          set({ assistant: false });
+          document
+            .querySelector<HTMLButtonElement>(".assistantToggle")
+            ?.focus();
+        } else set({ query: "" });
         return;
       }
       const n = lib.prefs.shortcuts.indexOf(keyName(e));
       if (n >= 0) {
         e.preventDefault();
-        if (!lib.prefs.global) action(operations[n]);
+        if (!global(n)) action(operations[n]);
       }
     };
     window.addEventListener("keydown", keys);
@@ -432,20 +461,27 @@ function App() {
       p.compact ? "compact" : "",
       p.reduced || p.performance ? "reduced" : "",
     ].join(" ");
-    root.style.setProperty(
-      "--choice",
-      p.accent === "#8476fa" ? "#108575" : p.accent,
-    );
+    root.style.setProperty("--choice", p.accent);
   }, [p]);
   if (!lib || !p)
     return (
       <div className="welcome">
-        {error ? <button onClick={boot}>{error} · Retry</button> : <Loading />}
+        {error ? (
+          <button onClick={boot}>
+            {t(error)} · {t("Retry")}
+          </button>
+        ) : (
+          <Loading />
+        )}
       </div>
     );
   const projectName = lib.projects.find((x) => x.id === project)?.name;
   return (
     <>
+      {p.wallpaper &&
+        p.material !== false &&
+        !p.performance &&
+        !p.theme.startsWith("Solid") && <Wallpaper p={p} />}
       <Sidebar />
       <main>
         <header className="row">
@@ -458,6 +494,7 @@ function App() {
           <button
             className="direction"
             title={t("Back")}
+            disabled={!canTravel(true)}
             onClick={() => travel(true)}
           >
             <ArrowLeft />
@@ -465,6 +502,7 @@ function App() {
           <button
             className="direction"
             title={t("Forward")}
+            disabled={!canTravel(false)}
             onClick={() => travel(false)}
           >
             <ArrowRight />
@@ -482,18 +520,37 @@ function App() {
             <Search />
             <input
               id="search"
+              aria-label={t("Search")}
               placeholder={t("Search")}
               value={query}
               onChange={(e) => {
+                if (get().dirtySettings) {
+                  go("All Checkpoints", project);
+                  return;
+                }
+                if (
+                  ![
+                    "All Checkpoints",
+                    "Recently Deleted",
+                    "Favorites",
+                  ].includes(page)
+                )
+                  go("All Checkpoints", project);
                 set({
-                  page: "All Checkpoints",
-                  project: "",
+                  page:
+                    page === "Recently Deleted" || page === "Favorites"
+                      ? page
+                      : "All Checkpoints",
+                  project,
                   query: e.target.value,
                 });
               }}
             />
             {query ? (
-              <button onClick={() => set({ query: "" })}>
+              <button
+                aria-label={t("Clear search")}
+                onClick={() => set({ query: "" })}
+              >
                 <X />
               </button>
             ) : (
@@ -516,7 +573,13 @@ function App() {
           <div className="content stack">
             {page === "Diagnostics" ? (
               <Diagnostics />
-            ) : pages.indexOf(page) >= 6 && page !== "Archived" ? (
+            ) : [
+                "Settings",
+                "Help",
+                "Integrations",
+                "Storage",
+                "Privacy",
+              ].includes(page) ? (
               <Settings key={page + (get().section ?? "")} />
             ) : (
               <LibraryPage />
@@ -524,7 +587,7 @@ function App() {
           </div>
         </div>
       </main>
-      <Assistant />
+      {!p.hideAssistant && <Assistant />}
       <Dialogs />
       <Confirmation />
       {error && !dialog && (
@@ -540,9 +603,43 @@ function App() {
       {(busy || note) && !dialog && (
         <div role="status" className="toast">
           {busy ? <Loading /> : t(note)}
+          {!busy && get().undo && (
+            <button
+              onClick={() => {
+                const undo = get().undo;
+                set({ undo: undefined, note: "" });
+                if (undo) void run(undo);
+              }}
+            >
+              {t("Undo")}
+            </button>
+          )}
         </div>
       )}
     </>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+class Boundary extends Component<{ children: ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    return this.state.failed ? (
+      <main className="welcome">
+        <h2>Checkpoint</h2>
+        <p role="alert">{t("View unavailable")}</p>
+        <button className="primary" onClick={() => window.location.reload()}>
+          {t("Retry")}
+        </button>
+      </main>
+    ) : (
+      this.props.children
+    );
+  }
+}
+createRoot(document.getElementById("root")!).render(
+  <Boundary>
+    <App />
+  </Boundary>,
+);

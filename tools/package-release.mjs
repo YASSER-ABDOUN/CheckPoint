@@ -15,7 +15,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 const version = JSON.parse(readFileSync("package.json", "utf8")).version;
-assert.equal(version, "0.3.0");
+assert.equal(version, "0.3.1");
 // A second preview of the same version must leave the original delivery intact.
 const dest = resolve(
   "release",
@@ -40,6 +40,7 @@ for (const name of [
   "CROSS_PLATFORM_STATUS",
   "BUG_TRACKER",
   "TESTING_REPORT",
+  "PERFORMANCE_REPORT",
   "IMPLEMENTATION_REPORT",
 ])
   include(name + ".md", name + ".md");

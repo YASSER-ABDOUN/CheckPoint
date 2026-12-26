@@ -1,4 +1,14 @@
-# Release limitations for 0.3.0
+# Release limitations for 0.3.1
+
+## 0.3.1 verification boundaries
+
+The current evidence covers a Windows GNU build and isolated tests. Live extensions in multiple profiles, editors, external providers, mixed-DPI devices, screen readers, installer upgrades and other operating systems still require hands-on checks. The project currently lacks publisher signing.
+
+- The largest protected searches still scan many encrypted records. Results load progressively. Selection covers displayed rows. Empty trash explicitly covers all eligible deleted records across pages and filters.
+- Storage measurements cover the main file and recognized backups. No complete volume inventory or free-space estimate is available. Historical versions are reviewed per checkpoint. Temporary backup cleanup is ownership-checked on startup. Receipt expiration and inactive profile cleanup run while the desktop process is open. Retained backups can still contain historical records.
+- A safety quick save is subject to normal quick retention and project scope. It does not preserve live process state. Review any failed or partially confirmed restore before issuing a new request.
+- The assistant stays docked. Hiding disables its interface. The connection check validates model discovery, while generation still requires a separate reviewed request.
+
 
 This is an unsigned local preview. Keep backups. No automatic updates or public release.
 

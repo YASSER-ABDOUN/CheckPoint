@@ -16,6 +16,7 @@ export const modes = [
   "Documents and folders",
 ];
 export interface Item {
+  origin?: "" | "manual" | "scan" | "browser" | "editor" | "import";
   layout?: {
     x: number;
     y: number;
@@ -66,6 +67,7 @@ export interface Project {
   skip: string[];
 }
 export interface Details {
+  captured?: number;
   name: string;
   description: string;
   notes: string;
@@ -123,7 +125,15 @@ export interface Prefs {
   clock24: boolean;
   tray: boolean;
   startup: boolean;
+  wallpaper?: string;
+  fit?: string;
+  brightness?: number;
+  wallpaperOpacity?: number;
+  soften?: number;
   global: boolean;
+  globals?: number[];
+  hideAssistant?: boolean;
+  ollamaPort?: number;
   shortcuts: string[];
   skip: string[];
   exclude: string[];
@@ -136,9 +146,11 @@ export interface Prefs {
   delay: number;
   mode: number;
   confirm: boolean;
+  safety?: boolean;
   approved: boolean;
 }
 export interface Library {
+  stats?: Record<string, [number, number]>;
   capabilities?: {
     os: string;
     arch: string;
@@ -293,12 +305,15 @@ export function differences(a: Save, b: Save) {
   };
 }
 export function keyName(e: KeyboardEvent) {
-  return [
-    e.ctrlKey && "Ctrl",
-    e.altKey && "Alt",
-    e.shiftKey && "Shift",
-    e.key.length === 1 ? e.key.toUpperCase() : e.key,
-  ]
+  if (e.isComposing || e.getModifierState?.("AltGraph") || e.metaKey) return "";
+  const letter = /^[A-Za-z0-9]$/.test(e.key)
+    ? e.key.toUpperCase()
+    : /^Key[A-Z]$/.test(e.code)
+      ? e.code.slice(3)
+      : /^Digit\d$/.test(e.code)
+        ? e.code.slice(5)
+        : e.key;
+  return [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", letter]
     .filter(Boolean)
     .join("+");
 }
@@ -357,4 +372,105 @@ export function canRetry(msg: string) {
       "CP-205",
     ].some((prefix) => msg.startsWith(prefix))
   );
+}
+
+export function identity(i: Item) {
+  return JSON.stringify([
+    i.kind,
+    i.browser ?? "",
+    i.profile ?? "",
+    i.key || i.path || i.name,
+    i.kind === "tab" || i.kind === "code" ? i.window : null,
+  ]);
+}
+export type ScanResult = {
+  items: Item[];
+  owned: number[];
+  custom?: number[];
+  git: string;
+  allowed?: number[];
+};
+// Match one occurrence at a time so two windows for the same program survive.
+export function reconcileScan(
+  before: Item[],
+  selected: number[],
+  data: ScanResult,
+  scope: string,
+  omitted: ReadonlySet<string> = new Set(),
+) {
+  const allowed = new Set(data.allowed ?? before.map((_, n) => n));
+  const keep = new Set(selected);
+  const buckets = new Map<string, number[]>();
+  before.forEach((item, n) => {
+    if (!allowed.has(n)) return;
+    const k = identity(item);
+    const group = buckets.get(k) ?? [];
+    group.push(n);
+    buckets.set(k, group);
+  });
+  const next = new Set(
+    selection(data.items, data.owned ?? [], scope, data.custom),
+  );
+  const items = data.items.map((item, n) => {
+    const k = identity(item);
+    const same = buckets.get(k);
+    const idx = same?.splice(
+      Math.max(
+        0,
+        same.findIndex(
+          (j) =>
+            JSON.stringify(before[j].layout) === JSON.stringify(item.layout),
+        ),
+      ),
+      1,
+    )[0];
+    if (idx === undefined) {
+      if (omitted.has(k)) next.delete(n);
+      return item;
+    }
+    if (keep.has(idx)) next.add(n);
+    else next.delete(n);
+    return before[idx].origin === "manual"
+      ? {
+          ...item,
+          name: before[idx].name,
+          origin: "manual" as const,
+          group: before[idx].group,
+        }
+      : item;
+  });
+  const retained: number[] = [];
+  for (const group of buckets.values())
+    for (const n of group) {
+      const item = before[n];
+      if (
+        !keep.has(n) ||
+        (item.origin &&
+          item.origin !== "manual" &&
+          item.origin !== "import" &&
+          item.kind !== "document" &&
+          item.kind !== "terminal")
+      )
+        continue;
+      retained.push(items.length);
+      next.add(items.length);
+      items.push(item);
+    }
+  return { items, selected: [...next], retained };
+}
+export function validPassphrase(pass: string) {
+  const bytes = new TextEncoder().encode(pass).length;
+  return bytes >= 12 && bytes <= 512 && !pass.includes("\0");
+}
+export function hasTags(tags: string, query: string) {
+  const tokens = (value: string) =>
+    value
+      .normalize("NFKD")
+      .toLowerCase()
+      .replace(/[\p{M}ـ]/gu, "")
+      .split(/[,،;\n]/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  const stored = new Set(tokens(tags));
+  return tokens(query).every((t) => stored.has(t));
 }

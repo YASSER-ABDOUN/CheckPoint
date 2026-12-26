@@ -129,6 +129,16 @@ try {
         if (r.op === "stopAnswer") return;
         if (r.op === "full")
           return structuredClone(lib.saves.find((s) => s.id === r.id));
+        if (r.op === "backups") return [];
+        if (r.op === "storage")
+          return {
+            database: 1024,
+            migrations: 2048,
+            scheduled: 4096,
+            rows: [["manual", 2, 512]],
+            history: [1, 256],
+            timer: { attempt: 0, success: 0, next: 0, retry: 0, failures: 0 },
+          };
         if (r.op === "scan")
           return {
             owned: [0],
@@ -217,6 +227,37 @@ try {
   page.setDefaultTimeout(10000);
   const btn = (name) =>
     page.getByRole("button", { name, exact: true }).first().click();
+  await page.goto("http://127.0.0.1:4175/?lang=en");
+  await btn("Settings");
+  await btn("Storage");
+  await page.getByText(/Measured files.*7.0 KiB/).waitFor();
+  const phrase = page.getByLabel("Passphrase", { exact: true });
+  const confirmPhrase = page.getByLabel("Confirm passphrase", { exact: true });
+  const backupButton = page.getByRole("button", {
+    name: "Export portable backup",
+  });
+  await phrase.fill("م".repeat(6));
+  assert.equal(await backupButton.isDisabled(), true);
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Review portable backup" })
+      .isEnabled(),
+    true,
+  );
+  await confirmPhrase.fill("é".repeat(6));
+  assert.equal(await backupButton.isDisabled(), true);
+  await confirmPhrase.fill("م".repeat(6));
+  assert.equal(await backupButton.isEnabled(), true);
+  await btn("AI Assistant");
+  const floating = page.getByRole("checkbox", { name: "Show assistant" });
+  await floating.uncheck();
+  await btn("Revert");
+  assert.equal(await floating.isChecked(), true);
+  await floating.uncheck();
+  await btn("Apply");
+  await page.locator(".assistantToggle").waitFor({ state: "detached" });
+  await page.keyboard.press("Control+Shift+a");
+  assert.equal(await page.locator(".helpdesk").count(), 0);
   await page.goto("http://127.0.0.1:4175/?lang=en&theme=system");
   await page.waitForSelector(".inspectBody h2");
   await checkMaterial(shell);
@@ -322,6 +363,8 @@ try {
     [2560, 1440],
     [1280, 720],
     [1024, 768],
+    [900, 600],
+    [840, 560],
   ])
     for (const theme of ["dark", "light", "Solid Dark", "Solid Light"])
       for (const lang of ["en", "fr", "ar"]) {
@@ -331,6 +374,17 @@ try {
         );
         await page.waitForSelector(".inspectBody h2");
         await page.evaluate(() => document.fonts.ready);
+        assert.ok(
+          await page
+            .locator(".home .collection h2")
+            .first()
+            .evaluate(
+              (e) =>
+                e.scrollWidth <= e.clientWidth + 2 &&
+                e.clientHeight < parseFloat(getComputedStyle(e).fontSize) * 1.9,
+            ),
+          "Wrapped or clipped home heading " + width + " " + lang,
+        );
         await checkMaterial(
           [...shell, ".inspector"],
           !theme.startsWith("Solid"),
@@ -410,6 +464,7 @@ try {
           await page.keyboard.press("Enter");
           await page.locator(".question").waitFor();
           await page.keyboard.press("Escape");
+          await page.locator(".assistantToggle:focus").waitFor();
           await page.keyboard.press("Control+k");
           await page.locator("dialog input").first().fill("storg");
           await checkMaterial(["dialog"]);

@@ -30,6 +30,15 @@ for (const [source, item] of [
       ? "code"
       : "chrome-12345678-0000-4000-8000-000000000000";
   const items = [item];
+  if (item.kind === "tab") {
+    const result = exchange(source, {
+      op: "capture",
+      items: [item, { ...item, path: "https://example.test/login" }],
+    });
+    assert.equal(result.accepted, 1);
+    assert.equal(result.rejected, 1);
+    assert.equal(result.reasons.sensitive, 1);
+  }
   assert.equal(exchange(source, { op: "capture", items }).op, "ok");
   const blob = db.prepare("SELECT data FROM vault WHERE id=?").get(key).data;
   assert(!Buffer.from(blob).includes(item.name));
@@ -47,13 +56,42 @@ for (const [source, item] of [
   for (const [k, v] of Object.entries(item)) assert.equal(result[k], v);
   assert.deepEqual(exchange(source, { op: "restore" }).items, []);
 }
+const rejected = exchange(origin, {
+  op: "capture",
+  items: [{ kind: "tab", path: "https://example.test/?token=x" }],
+});
+assert.equal(rejected.accepted, 0);
+assert.equal(rejected.rejected, 1);
+assert.deepEqual(rejected.items, []);
+assert.ok(!JSON.stringify(rejected).includes("token=x"));
+const blocked = exchange(origin, {
+  op: "capture",
+  items: [{ kind: "tab", path: "https://child.excluded.test/" }],
+});
+assert.equal(blocked.accepted, 0);
+assert.equal(blocked.excluded, 1);
+assert.deepEqual(blocked.items, []);
+const channel = "out-chrome-12345678-0000-4000-8000-000000000000";
+stage(channel, {
+  op: "restore",
+  time: Date.now(),
+  items: [{ kind: "tab", path: "https://example.test/" }],
+});
+const { transfer } = exchange(origin, { op: "restore" });
+const target = { transfer, slot: 0 };
+assert.equal(exchange(origin, { op: "retry", ...target }), null);
+assert.equal(exchange(origin, { op: "begin", ...target }).op, "ok");
 assert.equal(
-  exchange(origin, {
-    op: "capture",
-    items: [{ kind: "tab", path: "https://example.test/?token=x" }],
-  }),
-  null,
+  exchange(origin, { op: "ack", ...target, status: "Failed" }).op,
+  "ok",
 );
+assert.equal(exchange(origin, { op: "restore" }).states[0], "Failed");
+assert.equal(exchange(origin, { op: "retry", ...target }).op, "ok");
+assert.equal(
+  exchange(origin, { op: "ack", ...target, status: "Confirmed" }).op,
+  "ok",
+);
+assert.equal(exchange(origin, { op: "retry", ...target }), null);
 assert.equal(
   exchange(origin, {
     op: "capture",

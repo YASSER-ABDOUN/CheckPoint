@@ -34,9 +34,63 @@ impl Db {
         }
         Ok(h.finalize().to_vec())
     }
+    pub(crate) fn migrate_pins(&self) -> Res<()> {
+        let mut pins = std::collections::HashSet::new();
+        for key in self.ids()? {
+            let pinned = match self.entry(&key)? {
+                Some(e) => e.summary.pinned,
+                None => self.raw_save(&key)?.details.pinned,
+            };
+            if pinned {
+                pins.insert(key);
+            }
+        }
+        if pins.is_empty() {
+            sql(self.0.execute("DELETE FROM vault WHERE id='home-pins'", []))?;
+            return Ok(());
+        }
+        self.put("home-pins", &pins)
+    }
+    fn pins(&self) -> Res<std::collections::HashSet<String>> {
+        Ok(self.get("home-pins")?.unwrap_or_default())
+    }
+    pub fn capture_time(&self, s: &Save) -> Res<i64> {
+        Ok(sql(self
+            .0
+            .query_row(
+                "SELECT captured FROM capture_order WHERE owner=?",
+                [&s.id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional())?
+        .unwrap_or(if s.details.captured > 0 {
+            s.details.captured
+        } else {
+            s.created
+        }))
+    }
     pub(crate) fn index(&self, s: &Save) -> Res<()> {
+        let at = if s.details.captured > 0 {
+            s.details.captured
+        } else {
+            self.capture_time(s)?
+        };
+        sql(self.0.execute(
+            "INSERT OR REPLACE INTO capture_order VALUES(?,?)",
+            params![s.id, at],
+        ))?;
+        if self.entry(&s.id)?.is_some_and(|e| e.summary.pinned) != s.details.pinned {
+            let mut pins = self.pins()?;
+            if s.details.pinned {
+                pins.insert(s.id.clone());
+            } else {
+                pins.remove(&s.id);
+            }
+            self.put("home-pins", &pins)?;
+        }
         self.index_text(s)?;
         let mut summary = s.details.clone();
+        summary.captured = at;
         summary.shot.clear();
         summary.git.clear();
         for v in [
@@ -100,7 +154,7 @@ impl Db {
     }
     pub fn page(&self, offset: usize) -> Res<Vec<Save>> {
         check(offset < 10_000_000, "Invalid page")?;
-        let mut st=sql(self.0.prepare("SELECT id,created,restored,deleted,updated FROM saves ORDER BY updated DESC,rowid DESC LIMIT 40 OFFSET ?"))?;
+        let mut st=sql(self.0.prepare("SELECT id,created,restored,deleted,updated FROM saves JOIN capture_order ON owner=id ORDER BY captured DESC,saves.rowid DESC LIMIT 40 OFFSET ?"))?;
         let rows = sql(sql(st.query_map([offset as i64], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -186,6 +240,14 @@ impl Default for Query {
         }
     }
 }
+fn tag_match(tags: &str, query: &str) -> bool {
+    let split = |c: char| matches!(c, ',' | '،' | ';' | '\n');
+    query
+        .split(split)
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .all(|q| tags.split(split).any(|t| t.trim() == q))
+}
 fn normalize(s: &str) -> String {
     use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
     s.nfkd()
@@ -211,6 +273,7 @@ struct SearchRow {
 #[derive(Default)]
 struct SearchCache {
     entries: std::collections::HashMap<[u8; 32], Arc<SearchRow>>,
+    order: std::collections::VecDeque<([u8; 32], usize)>,
     bytes: usize,
 }
 static CACHE: LazyLock<Mutex<SearchCache>> = LazyLock::new(|| Mutex::new(SearchCache::default()));
@@ -253,11 +316,17 @@ impl Db {
         check(row.id == k && row.revision == rev, "Refresh library")?;
         if cache && blob.len() <= 256 * 1024 {
             let mut c = CACHE.lock().map_err(|_| "Refresh library")?;
-            if c.entries.len() >= 4096 || c.bytes + blob.len() > 8 * 1024 * 1024 {
-                *c = SearchCache::default()
-            }
-            if c.entries.insert(digest, row.clone()).is_none() {
-                c.bytes += blob.len()
+            if !c.entries.contains_key(&digest) {
+                while c.entries.len() >= 12288 || c.bytes + blob.len() > 12 * 1024 * 1024 {
+                    let Some((old, size)) = c.order.pop_front() else {
+                        break;
+                    };
+                    c.entries.remove(&old);
+                    c.bytes -= size;
+                }
+                c.order.push_back((digest, blob.len()));
+                c.bytes += blob.len();
+                c.entries.insert(digest, row.clone());
             }
         }
         Ok(row)
@@ -323,12 +392,26 @@ impl Db {
             .map(|p| (p.id, (p.archived, normalize(&p.name))))
             .collect();
         let words = normalize(q.query.trim());
-        let tag = normalize(q.tag.trim());
-        let mut st=sql(self.0.prepare("SELECT s.id,s.updated,s.project,s.kind,s.slot,x.data FROM saves s LEFT JOIN search_data x ON x.owner=s.id WHERE (s.deleted>0)=?1 AND (?2='' OR s.project=?2) AND s.id<>?3 ORDER BY s.updated DESC,s.rowid DESC"))?;
+        let tags = normalize(q.tag.trim());
+        let pins = self.pins()?;
+        let simple = words.is_empty()
+            && tags.is_empty()
+            && q.filter == "All types"
+            && q.sort == "Date"
+            && q.page != "Favorites";
+        let (data, join) = if simple {
+            ("NULL", "")
+        } else {
+            ("x.data", "LEFT JOIN search_data x ON x.owner=s.id")
+        };
+        let mut st=sql(self.0.prepare(&format!("SELECT s.id,s.updated,s.project,s.kind,s.slot,{data},c.captured FROM saves s JOIN capture_order c ON c.owner=s.id {join} WHERE (s.deleted>0)=?1 AND (?2='' OR s.project=?2) AND s.id<>?3 ORDER BY c.captured DESC,s.rowid DESC")))?;
         let mut rows = sql(st.query(params![q.page == "Recently Deleted", q.project, q.omit]))?;
         let mut hits = vec![];
         while let Some(row) = sql(rows.next())? {
             let k: String = sql(row.get(0))?;
+            if simple && q.page == "Home" && hits.len() >= 12 && !pins.contains(&k) {
+                continue;
+            }
             let updated: i64 = sql(row.get(1))?;
             let project: String = sql(row.get(2))?;
             let kind: String = sql(row.get(3))?;
@@ -344,16 +427,11 @@ impl Db {
                 continue;
             }
             let mut name = String::new();
-            let mut pin = false;
-            if q.page != "Home"
-                || !words.is_empty()
-                || !tag.is_empty()
-                || q.filter != "All types"
-                || q.sort != "Date"
-            {
+            let mut pin = pins.contains(&k);
+            if !simple {
                 let d = self.search_row(&k, updated, sql(row.get(5))?, cache)?;
                 if q.page == "Favorites" && !d.favorite
-                    || !tag.is_empty() && !d.tags.contains(&tag)
+                    || !tag_match(&d.tags, &tags)
                     || !match q.filter.as_str() {
                         "All types" => true,
                         "Protected" => d.protected,
@@ -375,8 +453,9 @@ impl Db {
                     name = d.name.clone()
                 }
             }
-            hits.push((k, updated, pin, name, slot));
-            if q.page == "Home" && q.sort == "Date" && hits.len() == 12 {
+            let captured: i64 = sql(row.get(6))?;
+            hits.push((k, updated, pin, name, slot, captured));
+            if q.page == "Home" && q.sort == "Date" && hits.len() == 12 && pins.is_empty() {
                 break;
             }
         }
@@ -384,9 +463,12 @@ impl Db {
             b.2.cmp(&a.2).then_with(|| match q.sort.as_str() {
                 "Name" => a.3.cmp(&b.3),
                 "Slot" => a.4.cmp(&b.4),
-                _ => b.1.cmp(&a.1),
+                _ => b.5.cmp(&a.5),
             })
         });
+        if q.page == "Home" {
+            hits.truncate(12);
+        }
         Ok(hits.into_iter().map(|(k, ts, ..)| (k, ts)).collect())
     }
 }

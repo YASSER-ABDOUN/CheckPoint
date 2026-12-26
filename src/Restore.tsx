@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useEffectEvent, useState, useRef } from "react";
 import {
   ChevronRight,
   GitBranch,
@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import {
   api,
+  current,
+  rolling,
   modal,
   run,
   ask,
@@ -39,6 +41,7 @@ import {
   update,
   attempt,
   success,
+  counts,
   complete,
   subset,
   group,
@@ -104,7 +107,8 @@ export function DetailsDialog({ s }: { s: Save }) {
         </section>
       )}
       <small>
-        {t("Created")} · {time(s.created)}{" "}
+        {t("Created")} · {time(s.created)} · {t("Capture")} ·{" "}
+        {time(s.details.captured || s.created)}{" "}
         {s.restored ? " · " + t("Restored") + " " + time(s.restored) : ""}
       </small>
       {s.items.map((i, n) => (
@@ -142,33 +146,56 @@ export function Compare({ s, versions }: { s: Save; versions: boolean }) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [q, offset]);
+  }, [q, offset, s.id, versions, lib.capabilities]);
   useEffect(() => {
+    let alive = true;
     if (versions)
-      void run(async () => update(await api<Save[]>("versions", { id: s.id })));
-  }, []);
-  const [loaded, resolve] = useState<Save>();
+      void run(async () => {
+        const list = await api<Save[]>("versions", { id: s.id });
+        if (alive) update(list);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [s.id, versions]);
+  const [loaded, resolve] = useState<{ source: Save; save: Save }>();
+  const [failed, markFailed] = useState(false);
+  const [retry, again] = useState(0);
   const choice = choices[idx];
   useEffect(() => {
     let active = true;
     resolve(undefined);
+    markFailed(false);
     if (choice)
       void run(async () => {
-        const v = await full(choice);
-        if (active) resolve(v);
+        try {
+          const save = await full(choice);
+          if (active) resolve({ source: choice, save });
+        } catch (e) {
+          if (active) {
+            markFailed(true);
+            throw e;
+          }
+        }
       });
     return () => {
       active = false;
     };
-  }, [choice]);
-  if (choice && !loaded)
+  }, [choice, retry]);
+  if (choice && choice !== loaded?.source)
     return (
       <Box title="Compare">
-        <Loading />
+        {failed ? (
+          <button onClick={() => again((n) => n + 1)}>{t("Retry")}</button>
+        ) : (
+          <Loading />
+        )}
       </Box>
     );
-  const other = loaded,
-    diff = differences(s, other ?? s);
+  const other = choice ? loaded?.save : undefined,
+    before = versions && other ? other : s,
+    after = versions ? s : (other ?? s),
+    diff = differences(before, after);
   return (
     <Box title={versions ? "Versions" : "Compare"}>
       <h3>{s.details.name}</h3>
@@ -208,6 +235,15 @@ export function Compare({ s, versions }: { s: Save; versions: boolean }) {
             ])}
             change={(v) => choose(Number(v))}
           />
+          <p>
+            <bdi>
+              {before.details.name} · {time(before.updated)}
+            </bdi>{" "}
+            →{" "}
+            <bdi>
+              {after.details.name} · {time(after.updated)}
+            </bdi>
+          </p>
           {(["added", "removed", "changed"] as const).map((k) => (
             <section key={k}>
               <h3>
@@ -218,7 +254,8 @@ export function Compare({ s, versions }: { s: Save; versions: boolean }) {
                     <div className="panel" key={field}>
                       <b>{t(field)}</b>
                       <p>
-                        {s.details[field]} → {other.details[field]}
+                        <bdi>{before.details[field] || "—"}</bdi> →{" "}
+                        <bdi>{after.details[field] || "—"}</bdi>
                       </p>
                     </div>
                   ))
@@ -285,16 +322,44 @@ export function RestoreDialog({ s }: { s: Save }) {
       ),
     );
   }
+  const [previewFailed, previewError] = useState(false),
+    [previewEpoch, recheck] = useState(0);
+  const pickMode = useEffectEvent((list: Status[]) => pick(mode, list));
   useEffect(() => {
+    let active = true;
     states([]);
+    previewError(false);
+    compare(undefined);
     void run(async () => {
-      const res = await api<Status[]>("preview", { id: s.id });
-      states(res);
-      pick(mode, res);
-      if (s.details.git && prefs.developer)
-        compare(await api<string | null>("compareGit", { id: s.id }));
+      try {
+        const res = await api<Status[]>("preview", { id: s.id });
+        if (!active) return;
+        if (res.length !== s.items.length) throw "Refresh library";
+        states(res);
+        pickMode(res);
+      } catch (e) {
+        if (active) {
+          previewError(true);
+          throw e;
+        }
+        return;
+      }
+      if (s.details.git && prefs.developer) {
+        const diff = await api<string | null>("compareGit", { id: s.id });
+        if (active) compare(diff);
+      }
     });
-  }, [s.updated]);
+    return () => {
+      active = false;
+    };
+  }, [
+    s.id,
+    s.updated,
+    s.items.length,
+    s.details.git,
+    prefs.developer,
+    previewEpoch,
+  ]);
   async function inspect(index: number, source = "pick") {
     if (source === "scan") {
       const { items } = await api<{ items: Item[] }>("scan", {
@@ -365,9 +430,13 @@ export function RestoreDialog({ s }: { s: Save }) {
       void run(() => mutate("restored", { id: s.id, updated: s.updated }));
     }
   }
-  const waiting = ledger.original.filter(
-    (n) => ledger.history[n]?.at(-1)?.status === "WaitingForCompanion",
-  );
+  const waiting = ledger.original.filter((n) => {
+    const a = ledger.history[n]?.at(-1);
+    return (
+      a?.status === "WaitingForCompanion" ||
+      (a?.status === "Failed" && !!a.transfer && (a.expires ?? 0) > Date.now())
+    );
+  });
   useEffect(() => {
     if (!done || !waiting.length) return;
     let active = true,
@@ -377,6 +446,18 @@ export function RestoreDialog({ s }: { s: Save }) {
       inFlight = true;
       try {
         const l = live.current;
+        if (
+          !waiting.some((n) => {
+            const v = l.history[n]?.at(-1);
+            return (
+              v?.status === "WaitingForCompanion" ||
+              (v?.expires ?? 0) > Date.now()
+            );
+          })
+        ) {
+          clearInterval(timer);
+          return;
+        }
         for (const transfer of new Set(
           waiting.map((n) => l.history[n]?.at(-1)?.transfer).filter(Boolean),
         )) {
@@ -391,14 +472,16 @@ export function RestoreDialog({ s }: { s: Save }) {
             if (
               !v ||
               v.transfer !== transfer ||
-              v.status !== "WaitingForCompanion"
+              !["WaitingForCompanion", "Failed"].includes(v.status)
             )
               continue;
             const status = res.states[v.slot!];
-            if (!status || status === "WaitingForCompanion") continue;
+            if (!status || status === v.status) continue;
+            if (l.history[n]?.at(-1)?.attempt !== v.attempt) continue;
             commit(
               update(live.current, n, {
                 ...v,
+                expires: res.expires,
                 status,
                 msg:
                   status === "Failed" && res.expires <= Date.now()
@@ -422,7 +505,7 @@ export function RestoreDialog({ s }: { s: Save }) {
       clearInterval(timer);
     };
   }, [done, ledger]);
-  async function restore(indices: number[]) {
+  async function restore(indices: number[], safety = false) {
     if (lock.current || !indices.length) return;
     lock.current = true;
     try {
@@ -441,11 +524,26 @@ export function RestoreDialog({ s }: { s: Save }) {
         ))
       )
         return;
+      if (safety && !(await rolling("quick", current().id))) {
+        set({ error: "Safety save failed" });
+        return;
+      }
       if (!done) commit(startLedger(indices));
       stop.current = false;
       wait(true);
       finish(false);
-      const seen = new Set<string>();
+      // Aliases follow the same slot until the companion acknowledges it.
+      const seen = new Map<string, Result>();
+      if (policy === "global")
+        for (const n of live.current.original) {
+          const v = live.current.history[n]?.at(-1);
+          if (
+            v &&
+            s.items[n].kind === "tab" &&
+            (success(v) || v.status === "WaitingForCompanion")
+          )
+            seen.set(s.items[n].path, v);
+        }
       const pending = new Set([...indices].sort((a, b) => a - b));
       while (pending.size && !stop.current) {
         const index = [...pending][0],
@@ -454,26 +552,33 @@ export function RestoreDialog({ s }: { s: Save }) {
           bridge = kind === "code" || kind === "tab";
         start(index);
         if (policy === "global" && kind === "tab" && seen.has(item.path)) {
+          const reservation = seen.get(item.path)!;
           commit(
-            update(
-              live.current,
-              index,
-              attempt(s, live.current, index, "Skipped", "Duplicate"),
-            ),
+            update(live.current, index, {
+              ...attempt(
+                s,
+                live.current,
+                index,
+                reservation.status,
+                success(reservation) ? "Duplicate" : "Queued",
+              ),
+              transfer: reservation.transfer,
+              slot: reservation.slot,
+            }),
           );
           pending.delete(index);
           continue;
         }
+        const paths = new Set(seen.keys());
         const batch = bridge
-          ? [...pending].filter(
-              (n) =>
-                group(s.items[n]) === group(item) &&
-                !(
-                  kind === "tab" &&
-                  policy === "global" &&
-                  seen.has(s.items[n].path)
-                ),
-            )
+          ? [...pending].filter((n) => {
+              if (group(s.items[n]) !== group(item)) return false;
+              if (kind !== "tab" || policy !== "global") return true;
+              const path = s.items[n].path;
+              if (paths.has(path)) return false;
+              paths.add(path);
+              return true;
+            })
           : [index];
         const base = { id: s.id, updated: s.updated };
         try {
@@ -485,8 +590,7 @@ export function RestoreDialog({ s }: { s: Save }) {
               policy,
               tokens: batch.map((n) => temp[n]?.token || ""),
             });
-            if (policy === "global" && kind === "tab")
-              batch.forEach((n) => seen.add(s.items[n].path));
+
             batch.forEach((n, slot) =>
               commit(
                 update(live.current, n, {
@@ -502,6 +606,10 @@ export function RestoreDialog({ s }: { s: Save }) {
                 }),
               ),
             );
+            if (policy === "global" && kind === "tab")
+              batch.forEach((n) =>
+                seen.set(s.items[n].path, live.current.history[n].at(-1)!),
+              );
           } else {
             const result = await api<Result>("restore", {
               ...base,
@@ -599,7 +707,7 @@ export function RestoreDialog({ s }: { s: Save }) {
           {done
             ? Object.values(report).filter((r) => r.ok).length
             : status.filter((v) => v.ok).length}{" "}
-          / {done ? Object.keys(report).length : s.items.length}{" "}
+          / {done ? ledger.original.length : s.items.length}{" "}
           {t(done ? "Confirmed" : "Ready")}
         </b>
         {!done && !busy && (
@@ -621,6 +729,27 @@ export function RestoreDialog({ s }: { s: Save }) {
           </button>
         )}
       </div>
+      {done && (
+        <div className="row wrap" role="status">
+          {Object.entries(counts(ledger)).map(
+            ([k, v]) =>
+              v > 0 && (
+                <small key={k}>
+                  {t(k)} · {v}
+                </small>
+              ),
+          )}
+        </div>
+      )}
+      {!done && !busy && status.length > 0 && (
+        <div className="row wrap">
+          {[...new Set(status.map((v) => v.msg))].map((msg) => (
+            <small key={msg}>
+              {t(msg)} · {status.filter((v) => v.msg === msg).length}
+            </small>
+          ))}
+        </div>
+      )}
       {review && (
         <section className="panel stack">
           <h3>{t("Review changes")}</h3>
@@ -690,7 +819,9 @@ export function RestoreDialog({ s }: { s: Save }) {
           )}
         </>
       )}
-      {status.length < s.items.length ? (
+      {previewFailed ? (
+        <button onClick={() => recheck((n) => n + 1)}>{t("Retry")}</button>
+      ) : status.length < s.items.length ? (
         <Loading />
       ) : (
         s.items.map((i, n) => {
@@ -800,14 +931,28 @@ export function RestoreDialog({ s }: { s: Save }) {
             </button>
           </>
         ) : (
-          <button
-            className="primary"
-            disabled={!chosen.length || !!review}
-            onClick={() => run(() => restore(chosen))}
-          >
-            {t("Restore")} · {chosen.length}
-            <ChevronRight />
-          </button>
+          <>
+            {prefs.safety && (
+              <>
+                <button onClick={() => modal()}>{t("Cancel")}</button>
+                <button
+                  className="surface"
+                  disabled={!chosen.length || !!review || !prefs.approved}
+                  onClick={() => run(() => restore(chosen, true))}
+                >
+                  {t("Save & Restore")} · {current().name}
+                </button>
+              </>
+            )}
+            <button
+              className="primary"
+              disabled={!chosen.length || !!review}
+              onClick={() => run(() => restore(chosen))}
+            >
+              {t(prefs.safety ? "Restore only" : "Restore")} · {chosen.length}
+              <ChevronRight />
+            </button>
+          </>
         )}
       </div>
     </Box>

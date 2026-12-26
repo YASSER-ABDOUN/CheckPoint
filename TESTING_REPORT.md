@@ -1,3 +1,55 @@
+# Checkpoint 0.3.1 verification
+
+Windows x64 GNU environment, development-v0.3.1. The initial commit was 04b7b47648d78b05a98a9624c1639a05a377e78b. Tests used synthetic data, temporary SQLite files, disposable browser contexts and local processes. No production database, real workspace, credential, external AI request or browser/OS registration was used.
+
+## Baseline and current evidence
+
+| Check | Baseline | Current result |
+| --- | --- | --- |
+| npm.cmd run build | Pass | Pass, strict TypeScript and Vite |
+| npm.cmd run lint | Pass | Pass |
+| npm.cmd test | 16 passed | 22 passed in five files |
+| cargo fmt --check | Pass | Pass after cargo fmt |
+| cargo clippy --all-targets --offline -- -D warnings | Pass | Pass |
+| cargo test --locked | 26 unit and 1 integration passed | 36 unit and 1 integration passed. Four opt-in tests excluded by the default command |
+| node tests/urls.mjs | Pass | 31 shared JS/Rust rows with IDs, normalized outputs and rejection categories passed |
+| node tests/browser-delivery.mjs | Pass | Window, profile, global policy and partial failure passed |
+| node tests/git-scope.mjs | Pass | Repository boundaries, drives, path comparison and case fixtures passed |
+| node tests/editor-window.mjs | Added | Target workspace, replay and trust checks passed in a simulated extension host |
+| node tests/companions.mjs | Separate release fixture | Native protocol passed using disposable Windows DPAPI state, synthetic profiles, reviewed invalid batches, retry and replay |
+| node tests/ui-smoke.mjs | Expanded | Production assets passed with mock IPC and isolated headless Chrome |
+| Windows restore fixture | Opt-in | Passed with two isolated windows, a headless process and cancellation. No user windows were targeted |
+| Synthetic performance | Added scale suite | Both opt-in benchmarks passed. See [measurements](PERFORMANCE_REPORT.md) |
+| npm.cmd audit | Zero findings | Zero reported vulnerabilities |
+| cargo audit --no-fetch | Three maintenance advisories | Same three warnings. See [dependency review](SECURITY.md) |
+
+## Windows binaries
+
+Both debug and release builds with custom-protocol reached Home twice in fresh fixture profiles and closed via the UI Automation window pattern. The launcher checks for a running Checkpoint instance before starting and uses isolated application data and WebView2 storage. The corresponding harness is tests/desktop-smoke.ps1. The release executable contained the final index-DFQ6ixOv.css and index-DGtOsGgc.js asset names. The executable, NSIS setup version and Windows Installer database ProductVersion all reported 0.3.1.
+
+Use `cargo build --locked --features custom-protocol` and `cargo build --release --features custom-protocol --locked` in src-tauri. From the root run `npm.cmd run tauri bundle -- --bundles nsis --ci` and repeat with msi. The local CLI was invoked directly from node_modules. Neither installer was executed. Packaging uses `node tools/package-release.mjs`, which extracts the resulting archive to an isolated directory and checks digests of all included files.
+
+The final lifecycle pass also tested 140 expired receipts in two batches, an active transfer, expired inbound payloads, final acknowledgement retention, unrelated keys and a marker for a missing backup. The queue rechecks the project and permissions after obtaining the writer. The opt-in benchmarks and debug startup were recorded before this final maintenance change.
+
+## Reproduction
+
+Use [development instructions](docs/development.md). Run npm, node and packaging commands at the repository root, Rust commands in src-tauri. Run the UI suite after building the frontend, and the native companion fixture after the Windows release executable exists. Keep the current user's browser and editor out of interactive tests. The Windows protocol fixture supplies a temporary LOCALAPPDATA before the child starts.
+
+The UI matrix covers English, French and Arabic, glass and solid in dark and light modes, and 840×560, 900×600, 1024×768, 1280×720, 1366×768, 1440×900, 1920×1080 and 2560×1440. All 96 cases passed the overflow and Home title assertions. The script also exercises capture, appearance, navigation, assistant cancellation and paging. In the final run, synthetic storage showed a 7.0 KiB total without double-counting records. A six-letter Arabic phrase enabled review without confirmation, mismatched confirmation disabled export and an exact match enabled it. Revert restored the assistant setting. After applying Hide, its shortcut left the panel unmounted. This evidence covers the web layer. Native APIs, focus order with screen readers and whole-window GPU cost require separate testing.
+
+## Failures found and retested
+
+- First initialization wrote an unnecessary empty pin entry. The unregistered host integration exposed the extra row. Empty pin state now removes the entry and the integration passed.
+- The assistant left focus in an editor after Escape. The following Ctrl+K timed out. Focus now returns to the launcher. The new assertion and the palette interaction passed.
+- Arabic text wrapped inside the Home heading at minimum width even though the page had no horizontal overflow. Updated sizing and the test to catch title clipping specifically. Inspected the corrected 840×560 rendering.
+- Strict Clippy flagged a needless lazy option fallback. Replaced it and reran with warnings denied.
+
+## Scope limits
+
+The opt-in full workspace scenario and real browser registration exercises remain unrun. The latter would modify operating-system registration state. Installer execution, upgrades over an existing profile, uninstallation, smart-screen reputation, external providers, VS Code activation in a real second window, accessibility devices, mixed DPI and native Unix builds remain manual. The [issue tracker](BUG_TRACKER.md) distinguishes fixtures, implementation evidence and unverified behavior.
+
+---
+
 # Checkpoint 0.3.0 verification
 
 25 December 2026 · Windows x64 GNU environment · Unsigned local preview

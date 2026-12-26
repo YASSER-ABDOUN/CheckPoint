@@ -1,5 +1,14 @@
 # Backup and recovery
 
+## Current behavior in 0.3.1
+
+Use Storage → Refresh for the current database and backup file sizes. Per-type encrypted record sizes are logical portions of the database. Indexes and free pages account for part of the difference. Emptying trash can free SQLite pages without shrinking the file. Independent backups may still contain deleted entries. A scheduled failure retries after one minute and then doubles the delay up to an hour. Last success, next due time and retry are separate.
+
+A native picker and an additional replace prompt protect existing export destinations. The application writes and syncs a temporary sibling before committing the final path. Pick a directory outside Checkpoint's data folder. A locked file, insufficient space or a cancelled picker can prevent export.
+
+A .checkpoint is limited to 16 MiB and a .cpvault to 128 MiB including 55 bytes of overhead. Format 1 uses the CHECKPOINT marker and version byte, 16-byte salt, 12-byte nonce and a 16-byte authentication tag. Compatibility uses the existing Argon2id v19 defaults (19,456 KiB, two iterations, one lane, 32-byte key) and AES-256-GCM. Passphrases are 12–512 unmodified UTF-8 bytes. Import requires the original spelling, spacing and accents. Keep the passphrase separately. Review the project and version counts before additive recovery.
+
+
 Checkpoint saves references, layout and context. Keep separate backups of project files, browser profiles and repositories. Stop editing before recovery. Test your passphrase and preview a backup while the source machine is still available.
 
 ## Same Windows profile
@@ -24,7 +33,7 @@ The portable library includes projects, current saves, trash and retained revisi
 
 ## Version 0.3.0 safeguards
 
-A SQLite snapshot is copied from a consistent database view, checked and streamed to a new destination. A scope guard removes the temporary file on normal failures. Startup recognizes recorded temporary paths with UUID names. A previous process crash may leave a partial until next launch. Keep the source and retry on a volume with enough space. External archives and hand-created files are outside rotation.
+A SQLite snapshot is copied from a consistent database view, checked and streamed to a new file or an explicitly approved replacement. A scope guard removes the temporary file on normal failures. Startup recognizes recorded temporary paths with UUID names. A previous process crash may leave a partial until next launch. Keep the source and retry on a volume with enough space. External archives and hand-created files are outside rotation.
 
 The single checkpoint boundary includes the 55 bytes of format and authentication overhead. The library writer serializes one checkpoint and its versions at a time and encrypts the bounded archive in place. Recovery still validates a full archive in memory. Large histories need memory and disk headroom. The original protection key is required to read a local backup. For cross-OS work use encrypted portable exports and re-map references under user review.
 

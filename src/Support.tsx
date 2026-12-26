@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, go, useApp, set, run, mutate, ask, toast, modal } from "./store";
-import { Field, Toggle, time } from "./common";
+import { validPassphrase } from "./model";
+import { Passphrases, Toggle, time } from "./common";
 import { t } from "./locale";
 import { edition, articles, retrieve } from "./knowledge";
 type Connection = {
@@ -11,7 +12,131 @@ type Connection = {
   seen: number;
   registered: boolean;
 };
+type Timer = {
+  attempt: number;
+  success: number;
+  next: number;
+  retry: number;
+  failures: number;
+};
+type StorageStats = {
+  database: number;
+  scheduled: number;
+  migrations: number;
+  rows: [string, number, number][];
+  history: [number, number];
+  timer: Timer;
+};
+function Schedule({ timer }: { timer?: Timer }) {
+  return (
+    timer && (
+      <div className="pair">
+        {(
+          [
+            ["Last attempt", timer.attempt],
+            ["Last successful backup", timer.success],
+            ["Next backup", timer.next],
+            ["Next retry", timer.retry],
+          ] as const
+        ).map(([k, d]) => (
+          <small key={k}>
+            {t(k)} · {d ? time(d) + " " + time(d, true) : "—"}
+          </small>
+        ))}
+        {timer.failures > 0 && (
+          <p className="warning">
+            {t("Backup failures")} · {timer.failures}
+          </p>
+        )}
+      </div>
+    )
+  );
+}
+const size = (n: number) =>
+  n < 1024
+    ? n + " B"
+    : n < 1048576
+      ? (n / 1024).toFixed(1) + " KiB"
+      : (n / 1048576).toFixed(2) + " MiB";
+export function StorageManager() {
+  const [stats, show] = useState<StorageStats>(),
+    [epoch, bump] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void run(async () => {
+      const d = await api<StorageStats>("storage");
+      if (active) show(d);
+    });
+    return () => {
+      active = false;
+    };
+  }, [epoch]);
+  return (
+    <>
+      <div className="row wrap">
+        <button className="surface" onClick={() => bump((v) => v + 1)}>
+          {t("Refresh")}
+        </button>
+        <button onClick={() => run(() => api("openDataFolder"))}>
+          {t("Open data folder")}
+        </button>
+        <button onClick={() => go("Recently Deleted")}>
+          {t("Recently Deleted")}
+        </button>
+      </div>
+      {stats && (
+        <section className="panel stack">
+          <h3>
+            {t("Measured files")} ·{" "}
+            {size(stats.database + stats.migrations + stats.scheduled)}
+          </h3>
+          <div className="pair">
+            {(
+              [
+                ["SQLite", stats.database],
+                ["Scheduled backups", stats.scheduled],
+                ["Migration backups", stats.migrations],
+              ] as const
+            ).map(([k, n]) => (
+              <p key={k}>
+                {t(k)} · {size(n)}
+              </p>
+            ))}
+          </div>
+          <h4>{t("Encrypted records")}</h4>
+          {[
+            ...stats.rows,
+            ["Versions", ...stats.history] as [string, number, number],
+          ].map(([k, count, n]) => (
+            <div className="row" key={k}>
+              <span className="grow">
+                {t(k === "trash" ? "Recently Deleted" : k)} · {count}
+              </span>
+              <bdi>{size(n)}</bdi>
+            </div>
+          ))}
+          <small>{t("Storage accounting")}</small>
+          <Schedule timer={stats.timer} />
+        </section>
+      )}
+      <button
+        className="surface"
+        onClick={() =>
+          run(async () => {
+            await api("backup");
+            bump((v) => v + 1);
+            toast("Done");
+          })
+        }
+      >
+        {t("Create backup")}
+      </button>
+      <Backups key={epoch} />
+    </>
+  );
+}
 type Info = {
+  backupTimer?: Timer;
   integrations: Connection[];
   healthy: boolean;
   version: string;
@@ -40,10 +165,19 @@ export function Connections({
       <p className="path">{browser}://extensions</p>
       {list.map((i) => (
         <p key={i.name}>
-          {i.name} · {t(i.registered ? "Registered" : "Unregistered")} ·{" "}
-          {i.seen ? time(i.seen, true) : t("No handshake")} ·{" "}
+          {i.name} ·{" "}
           {t(
-            !i.registered
+            i.name === "code"
+              ? i.seen
+                ? "Editor companion"
+                : "Installation unknown"
+              : i.registered
+                ? "Registered"
+                : "Unregistered",
+          )}{" "}
+          · {i.seen ? time(i.seen, true) : t("No handshake")} ·{" "}
+          {t(
+            !i.registered && i.name !== "code"
               ? "Requires setup"
               : Date.now() - i.seen < 900000
                 ? "Connected"
@@ -89,6 +223,7 @@ export function Connections({
 }
 export function Backups() {
   const [pass, password] = useState(""),
+    [confirm, repeat] = useState(""),
     [list, update] = useState<string[]>([]),
     [preview, show] = useState<{
       token: string;
@@ -102,8 +237,14 @@ export function Backups() {
   function inspect(scheduled = "", portable = false) {
     void run(async () => {
       show(undefined);
-      show(await api("inspect", { scheduled, password: portable ? pass : "" }));
-      password("");
+      try {
+        show(
+          await api("inspect", { scheduled, password: portable ? pass : "" }),
+        );
+      } finally {
+        password("");
+        repeat("");
+      }
     });
   }
   return (
@@ -114,27 +255,34 @@ export function Backups() {
           {t("Review local backup")}
         </button>
       </div>
-      <Field
-        label="Passphrase"
+      <Passphrases
         value={pass}
-        type="password"
-        change={password}
+        setValue={password}
+        confirm={confirm}
+        repeat={repeat}
       />
       <div className="row wrap">
         <button
-          disabled={pass.length < 12}
+          disabled={!validPassphrase(pass) || pass !== confirm}
           className="surface"
           onClick={() =>
             run(async () => {
-              await api("archive", { password: pass });
-              password("");
+              try {
+                await api("archive", { password: pass });
+              } finally {
+                password("");
+                repeat("");
+              }
               toast("Done");
             })
           }
         >
           {t("Export portable backup")}
         </button>
-        <button disabled={pass.length < 12} onClick={() => inspect("", true)}>
+        <button
+          disabled={!validPassphrase(pass)}
+          onClick={() => inspect("", true)}
+        >
           {t("Review portable backup")}
         </button>
       </div>
@@ -183,6 +331,7 @@ function navigate(section: string) {
 }
 export function Diagnostics() {
   const [info, update] = useState<Info>();
+  const os = useApp((st) => st.lib?.capabilities?.os);
   const report = useApp((st) => st.report);
   const refresh = async () =>
     update(await api<Info>("diagnostics", { export: false }));
@@ -231,7 +380,7 @@ export function Diagnostics() {
       {info && (
         <>
           <h3>
-            Checkpoint {info.version} · Windows {info.windowsBuild} · WebView2{" "}
+            Checkpoint {info.version} · {os} {info.windowsBuild} · WebView{" "}
             {info.webview}
           </h3>
           <p>
@@ -242,10 +391,20 @@ export function Diagnostics() {
             {t("Last automatic save")} ·{" "}
             {info.lastAuto ? time(info.lastAuto) : "—"}
           </p>
+          <Schedule timer={info.backupTimer} />
           {info.integrations.map((i) => (
             <p key={i.name}>
-              {i.name} · {t(i.registered ? "Registered" : "Unregistered")} ·{" "}
-              {i.seen ? time(i.seen) : t("No handshake")}
+              {i.name} ·{" "}
+              {t(
+                i.name === "code"
+                  ? i.seen
+                    ? "Editor companion"
+                    : "Installation unknown"
+                  : i.registered
+                    ? "Registered"
+                    : "Unregistered",
+              )}{" "}
+              · {i.seen ? time(i.seen) : t("No handshake")}
             </p>
           ))}
           <h3>{t("Recent errors")}</h3>

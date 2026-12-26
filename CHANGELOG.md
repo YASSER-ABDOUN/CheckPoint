@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 · Reliability, Performance & User Experience Update
+
+- Serialize database initialization and migration. Preserve capture order on metadata changes, reserve manual slots and check revisions before bulk operations.
+- Retain reviewed manual references during refresh and verify thumbnail ownership on save.
+- Add atomic export replacement, scheduled retry status, measured storage categories and explicit permanent deletion. Preserve portable format 1.
+- Split restore progress into confirmed, partial, pending and unconfirmed outcomes. Track duplicate tabs by transfer slot. Add optional pre-restore quick save.
+- Isolate invalid tabs, apply host boundaries for domain exclusions and hand off selected editors to their trusted workspace window. Expire old receipts and import previews while keeping live transfers.
+- Keep common commands local, validate shortcut conflicts and guard against stale settings. Add local backgrounds, assistant visibility and approved provider connectivity checks.
+- Windows x64 unsigned local build. See the verification report before wider distribution.
+
+
 ## 0.3.0 · 2026-12-25 · Cross-Platform & Glass UI preview
 
 - Keep original restore selections and attempt histories. Verify window placement with bounded polling and report constrained dimensions.

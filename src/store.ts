@@ -49,7 +49,9 @@ type State = {
   dialog?: Dialog;
   save?: Save;
   editProject?: Project;
+  dirtySettings?: boolean;
   note: string;
+  undo?: () => Promise<void>;
   error: string;
   busy: boolean;
   selected?: string;
@@ -119,28 +121,55 @@ export function current() {
     ps[0]
   );
 }
-type Location = [Page, string];
+type Location = [Page, string, string];
 const back: Location[] = [],
   forward: Location[] = [];
 export function travel(undo: boolean) {
   const here = get(),
     target = undo ? back : forward,
     other = undo ? forward : back;
+  if (here.dirtySettings) {
+    void ask(t("Discard changes?")).then((ok) => {
+      if (ok) {
+        set({ dirtySettings: false });
+        travel(undo);
+      }
+    });
+    return;
+  }
   const loc = target.pop();
   if (!loc) return;
-  other.push([here.page, here.project]);
-  go(...loc, true);
+  other.push([here.page, here.project, here.query]);
+  go(loc[0], loc[1], true);
+  set({ query: loc[2] });
+}
+export function canTravel(undo: boolean) {
+  return (undo ? back : forward).length > 0;
 }
 let session = 0;
 export function go(page: Page, project = "", skip = false) {
   if (page === "Assistant") {
+    if (get().lib?.prefs.hideAssistant) {
+      go("Settings");
+      set({ section: "AI Assistant" });
+      return;
+    }
     set({ assistant: true, dialog: undefined });
+    return;
+  }
+  if (get().dirtySettings) {
+    void ask(t("Discard changes?")).then((ok) => {
+      if (ok) {
+        set({ dirtySettings: false });
+        go(page, project, skip);
+      }
+    });
     return;
   }
   session++;
   const here = get();
   if (!skip && (here.page !== page || here.project !== project)) {
-    back.push([here.page, here.project]);
+    back.push([here.page, here.project, here.query]);
     forward.length = 0;
   }
   set({ selected: undefined, section: undefined });
@@ -162,10 +191,13 @@ export function ask(message: string) {
   return new Promise<boolean>((resolve) => set({ ask: { message, resolve } }));
 }
 let timer = 0;
-export function toast(note: string) {
-  set({ note });
+export function toast(note: string, undo?: () => Promise<void>) {
+  set({ note, undo });
   clearTimeout(timer);
-  timer = window.setTimeout(() => set({ note: "" }), 3600);
+  timer = window.setTimeout(
+    () => set({ note: "", undo: undefined }),
+    undo ? 9000 : 3600,
+  );
 }
 export function fail(e: unknown) {
   if (String(e) !== "Cancelled")
@@ -190,7 +222,8 @@ export async function mutate(op: string, data: object = {}, message = "") {
   return id;
 }
 export async function preference(patch: Partial<Prefs>) {
-  await mutate("preferences", { prefs: { ...get().lib!.prefs, ...patch } });
+  const expected = get().lib!.prefs;
+  await mutate("preferences", { prefs: { ...expected, ...patch }, expected });
 }
 export function newSave(p = current().id, slot = 0) {
   modal("capture", draft(p, slot));
@@ -204,7 +237,10 @@ export function visible(lib: Library) {
 let tail: Promise<void> = Promise.resolve();
 export function rolling(kind: "quick" | "auto", project = current().id) {
   const next = tail.then(() => capture(kind, project));
-  tail = next.catch(() => {});
+  tail = next.then(
+    () => {},
+    () => {},
+  );
   return next;
 }
 async function capture(kind: "quick" | "auto", project: string) {
@@ -252,7 +288,7 @@ async function capture(kind: "quick" | "auto", project: string) {
         ? git
         : "";
     save.details.name =
-      (kind === "quick" ? "Quick save" : "Auto save") +
+      t(kind === "quick" ? "Quick save" : "Auto save") +
       " · " +
       new Date().toLocaleString(prefs.lang);
     await mutate(
@@ -260,6 +296,7 @@ async function capture(kind: "quick" | "auto", project: string) {
       { save },
       kind === "quick" ? "Checkpoint saved successfully" : "",
     );
+    return true;
   } finally {
     set({ busy: false });
   }
@@ -276,6 +313,9 @@ export function action(a: string) {
     (s) => !get().project || s.project === get().project,
   );
   switch (a) {
+    case "assistant":
+      if (!lib.prefs.hideAssistant) set({ assistant: !get().assistant });
+      break;
     case "new":
       newSave();
       break;
@@ -314,10 +354,47 @@ export const operations = [
   "search",
   "project",
 ];
+export async function bulk(
+  action: "Trash" | "Recover" | "Purge",
+  saves: Save[],
+  confirm = true,
+) {
+  if (!saves.length) return;
+  const message =
+    t(action) +
+    " · " +
+    saves.length +
+    "?" +
+    (action === "Purge" ? "\n" + t("Purge warning") : "");
+  if ((confirm || action === "Purge") && !(await ask(message))) return;
+  const targets = saves.map((s) => [s.id, s.updated, s.deleted]);
+  const changed = await api<[string, number, number][]>("bulk", {
+    action,
+    targets,
+  });
+  await refresh();
+  if (action === "Trash" && changed?.length) {
+    toast("Moved to trash", async () => {
+      await mutate("bulk", { action: "Recover", targets: changed }, "Done");
+    });
+  } else toast("Done");
+}
+export async function archive(p: Project) {
+  await mutate("project", { project: { ...p, archived: !p.archived } });
+  const updated = get().lib!.projects.find((v) => v.id === p.id);
+  if (updated && updated.archived !== p.archived)
+    toast(updated.archived ? "Archived" : "Recover", async () => {
+      await mutate(
+        "project",
+        { project: { ...updated, archived: p.archived } },
+        "Done",
+      );
+    });
+}
 export async function saveAction(s: Save, op: string) {
   s = await full(s);
   if (
-    ["Trash", "Unlock", "Overwrite"].includes(op) &&
+    ["Trash", "Unlock"].includes(op) &&
     !(await ask(t(op) + " · " + s.details.name + "?"))
   )
     return;
@@ -342,7 +419,12 @@ export async function saveAction(s: Save, op: string) {
     modal();
     return;
   }
-  if (["Trash", "Recover", "Unlock"].includes(op)) {
+  if (op === "Trash" || op === "Recover") {
+    await bulk(op, [s], false);
+    modal();
+    return;
+  }
+  if (op === "Unlock") {
     await mutate(op.toLowerCase(), { id: s.id });
     modal();
     return;

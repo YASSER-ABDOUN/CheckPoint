@@ -23,6 +23,24 @@ struct Archive {
 }
 static PENDING: Mutex<Option<(String, i64, Archive)>> = Mutex::new(None);
 const LIMIT: u64 = crate::security::ARCHIVE as u64;
+pub fn expire_previews(at: i64) {
+    if let Ok(mut single) = crate::PENDING.lock() {
+        if single
+            .as_ref()
+            .is_some_and(|(created, _)| !(0..600000).contains(&at.saturating_sub(*created)))
+        {
+            *single = None;
+        }
+    }
+    if let Ok(mut archive) = PENDING.lock() {
+        if archive
+            .as_ref()
+            .is_some_and(|(_, created, _)| !(0..600000).contains(&at.saturating_sub(*created)))
+        {
+            *archive = None;
+        }
+    }
+}
 pub fn discard() {
     if let Ok(mut pending) = PENDING.lock() {
         *pending = None
@@ -112,9 +130,18 @@ fn validate(mut data: Archive, external: bool) -> Res<Archive> {
                 v.id == owner
                     && v.project == project
                     && v.items.len() <= 1000
-                    && v.updated >= 0
-                    && v.updated < i64::MAX
-                    && v.deleted >= 0,
+                    && v.created >= 0
+                    && v.updated >= v.created
+                    && v.details.captured >= 0
+                    && [
+                        v.created,
+                        v.details.captured,
+                        v.updated,
+                        v.deleted,
+                        v.restored,
+                    ]
+                    .iter()
+                    .all(|x| (0..=253402300799999).contains(x)),
                 "Invalid history",
             )?;
             v.details.validate()?;
@@ -149,8 +176,10 @@ pub fn export(db: &Db, pass: &str) -> Res<Vec<u8>> {
         },
         true,
     )?;
-    let mut data = serde_json::to_vec(&head).map_err(|_| "Invalid archive")?;
-    data.truncate(data.len() - 2);
+    // Stream entries independently without relying on serde field order.
+    let mut data = br#"{"schema":1,"projects":"#.to_vec();
+    serde_json::to_writer(&mut data, &head.projects).map_err(|_| "Invalid archive")?;
+    data.extend_from_slice(br#","entries":["#);
     let keys = db.ids()?;
     check(keys.len() <= 100000, "File too large")?;
     let by_id: HashMap<_, _> = projects.into_iter().map(|p| (p.id.clone(), p)).collect();
@@ -186,7 +215,7 @@ fn local(path: &Path) -> Res<Archive> {
     sql(c.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;"))?;
     crate::db::local_format(&c)?;
     let version: i32 = sql(c.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
-    check((1..=3).contains(&version), "Unknown backup schema")?;
+    check((1..=4).contains(&version), "Unknown backup schema")?;
     if version == 1 {
         sql(c.execute_batch("PRAGMA query_only=OFF;CREATE TEMP TABLE catalog(owner TEXT PRIMARY KEY,data BLOB);PRAGMA query_only=ON;"))?
     }
@@ -235,7 +264,10 @@ pub fn recover(db: &Db, token: &str) -> Res<()> {
         .map_err(|_| "Import unavailable")?
         .take()
         .ok_or("Import expired")?;
-    check(key == token && now() - time < 600000, "Import expired")?;
+    check(
+        key == token && (0..600000).contains(&now().saturating_sub(time)),
+        "Import expired",
+    )?;
     insert(db, data)
 }
 fn insert(db: &Db, data: Archive) -> Res<()> {
@@ -244,7 +276,13 @@ fn insert(db: &Db, data: Archive) -> Res<()> {
     for mut p in data.projects {
         let old = std::mem::replace(&mut p.id, id());
         map.insert(old, p.id.clone());
-        p.name = format!("{} · ↺", p.name.chars().take(60).collect::<String>());
+        let base = p
+            .name
+            .trim_end_matches(" · ↺")
+            .chars()
+            .take(60)
+            .collect::<String>();
+        p.name = format!("{base} · ↺");
         sql(db
             .0
             .execute("INSERT INTO projects VALUES(?,?)", params![p.id, seal(&p)?]))?;
@@ -305,6 +343,55 @@ fn backup_list(dir: &Path) -> Res<Vec<String>> {
     names.reverse();
     Ok(names)
 }
+pub fn storage(db: &Db) -> Res<Value> {
+    let home = home()?;
+    let mut migrations = 0;
+    let mut scheduled = 0;
+    for entry in fs::read_dir(&home)
+        .map_err(|_| "Storage unavailable")?
+        .flatten()
+    {
+        let name = entry.file_name();
+        let n = name.to_string_lossy();
+        if n.starts_with("checkpoint.before-v")
+            && n.ends_with(".sqlite")
+            && entry.file_type().is_ok_and(|v| v.is_file())
+        {
+            migrations += entry.metadata().map(|m| m.len()).unwrap_or_default();
+        }
+    }
+    for name in list()? {
+        scheduled += home
+            .join("backups")
+            .join(name)
+            .symlink_metadata()
+            .ok()
+            .filter(|m| m.is_file())
+            .map_or(0, |m| m.len());
+    }
+    let mut st=sql(db.0.prepare("SELECT CASE WHEN deleted>0 THEN 'trash' ELSE kind END,count(*),sum(length(details)+coalesce((SELECT sum(length(data)) FROM items WHERE owner=saves.id),0)) FROM saves GROUP BY 1"))?;
+    let rows = sql(sql(st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    }))?
+    .collect::<rusqlite::Result<Vec<_>>>())?;
+    let history = sql(db.0.query_row(
+        "SELECT count(*),coalesce(sum(length(data)),0) FROM versions",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    ))?;
+    let database = home
+        .join("checkpoint.sqlite")
+        .metadata()
+        .map_err(|_| "Storage unavailable")?
+        .len();
+    Ok(
+        json!({"database":database,"migrations":migrations,"scheduled":scheduled,"rows":rows,"history":history,"timer":crate::scheduler::backup_state(db)?}),
+    )
+}
 pub fn list() -> Res<Vec<String>> {
     backup_list(&home()?.join("backups"))
 }
@@ -341,7 +428,47 @@ pub fn cleanup(db: &Db) -> Res<()> {
             let _ = fs::remove_file(path);
         }
     }
-    Ok(())
+    clear_missing_markers(db, &dir)
+}
+fn clear_missing_markers(db: &Db, dir: &Path) -> Res<()> {
+    let tx = db.writer()?;
+    let keys = {
+        let mut st =
+            sql(tx.prepare("SELECT id FROM vault WHERE id GLOB 'owned-*' OR id GLOB 'temp-*'"))?;
+        let rows = sql(st.query_map([], |r| r.get::<_, String>(0)))?;
+        sql(rows.collect::<rusqlite::Result<Vec<_>>>())?
+    };
+    for key in keys {
+        let Some(raw) = ["owned-hash-", "owned-", "temp-"]
+            .iter()
+            .find_map(|head| key.strip_prefix(head))
+        else {
+            continue;
+        };
+        let path = Path::new(raw);
+        if path.parent() != Some(dir) {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let known = if key.starts_with("temp-") {
+            name.strip_suffix(".partial")
+                .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+        } else {
+            name.strip_prefix("auto-")
+                .and_then(|s| s.strip_suffix(".sqlite"))
+                .is_some_and(|n| n.len() == 13 && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        if known
+            && path
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            sql(tx.execute("DELETE FROM vault WHERE id=?", [key]))?;
+        }
+    }
+    sql(tx.commit())
 }
 fn file_digest(path: &Path) -> Res<Vec<u8>> {
     use sha2::{Digest, Sha256};
@@ -404,12 +531,13 @@ pub fn snapshot(db: &Db, scheduled: bool) -> Res<()> {
         if scheduled {
             let path = dir.join(format!("auto-{}.sqlite", now()));
             let digest = file_digest(&temp.0)?;
-            db.put(&format!("owned-hash-{}", path.display()), &digest)?;
             fs::hard_link(&temp.0, &path).map_err(|_| "Backup unavailable")?;
-            if let Err(e) = db.put(&format!("owned-{}", path.display()), &true) {
-                let _ = fs::remove_file(&path);
-                return Err(e);
-            }
+            // A crash before commit can leave an untracked copy, never a
+            // marker authorizing deletion of a different file.
+            let tx = db.writer()?;
+            db.put(&format!("owned-hash-{}", path.display()), &digest)?;
+            db.put(&format!("owned-{}", path.display()), &true)?;
+            sql(tx.commit())?;
             owned(db, db.prefs()?.backup_keep.clamp(1, 50), true)?;
             Ok(())
         } else {
@@ -429,6 +557,19 @@ pub fn snapshot(db: &Db, scheduled: bool) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retire_only_missing_owned_markers() -> Res<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(Path::new(":memory:"))?;
+        let path = dir.path().join("auto-1700000000000.sqlite");
+        let marker = format!("owned-hash-{}", path.display());
+        db.put(&marker, &true)?;
+        db.put("owned-unrelated", &true)?;
+        clear_missing_markers(&db, dir.path())?;
+        assert_eq!(db.get::<bool>(&marker)?, None);
+        assert_eq!(db.get::<bool>("owned-unrelated")?, Some(true));
+        Ok(())
+    }
     #[test]
     fn rotation_leaves_external_files() -> Res<()> {
         let db = Db::open(Path::new(":memory:"))?;
@@ -490,16 +631,17 @@ mod tests {
         insert(&db, local(&file)?)?;
         assert_eq!(db.projects()?.len(), 2);
         assert!(db.save(&original)?.details.protected);
+        assert!(db.save(&db.ids()?[1])?.details.protected);
         assert!(db.save(&db.ids()?[1])?.items[0].key.is_empty());
-        let encrypted = export(&db, "test-passphrase")?;
+        let encrypted = export(&db, "اختبار-é-本-12345")?;
         let roundtrip: Archive =
-            serde_json::from_slice(&portable(encrypted.clone(), "test-passphrase", false)?)
+            serde_json::from_slice(&portable(encrypted.clone(), "اختبار-é-本-12345", false)?)
                 .unwrap();
         let portable_data = validate(roundtrip, true)?;
         assert!(portable_data.entries[0].0.items[0].key.is_empty());
         let mut invalid = encrypted;
         invalid[45] ^= 1;
-        assert!(portable(invalid, "test-passphrase", false).is_err());
+        assert!(portable(invalid, "اختبار-é-本-12345", false).is_err());
         let mut bad = collect(&db)?;
         bad.entries[0].0.kind = "bad".into();
         assert!(validate(bad, true).is_err());

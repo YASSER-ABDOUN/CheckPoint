@@ -1,5 +1,16 @@
 # Security
 
+## 0.3.1 local preview
+
+The renderer sends explicit saved IDs, revisions and resource indices. A fixed folder action opens only the app data directory. Wallpaper selection uses a native picker, bounded decoding and a new JPEG without original metadata. The selected copy lives in the protected vault. The portable library omits preferences and wallpaper. A local SQLite copy can contain these records.
+
+A transfer is checked under the writer lock against the current project, capture permissions and exclusions. The scheduler removes expired payloads and retires old final receipts in bounded batches. Separate project files and independent backups stay outside that process.
+
+The existing portable format is unchanged. Both forms enforce 12–512 original UTF-8 bytes with no NUL. Export confirmation checks the original strings. Native passphrase and key buffers use zeroize on drop. This cannot guarantee removal of every transient copy in the renderer, IPC or OS. No password recovery service exists.
+
+The Linux dependency path is tauri-plugin-single-instance 2.5.5 → zbus 5.19.0. RustSec reports unmaintained standalone crates [zvariant](https://rustsec.org/advisories/RUSTSEC-2026-0370.html), [zbus_names](https://rustsec.org/advisories/RUSTSEC-2026-0371.html) and [zvariant_derive](https://rustsec.org/advisories/RUSTSEC-2026-0372.html). Follow the parent plugin's transition to zbus 6 and retest activation on Linux. No advisory was suppressed.
+
+
 Report suspected vulnerabilities privately with synthetic reproduction data. Keep keys, backups, real URLs and screenshots out of issues and source control. This is an unsigned local preview.
 
 SQLite contains Windows DPAPI-protected records and clear structural metadata. The Windows user account is the trust boundary. Any process controlling the same unlocked account can access that account’s data. Encrypt portable copies with an independent high-entropy passphrase. See [privacy](docs/privacy.md) and [recovery](docs/recovery.md).

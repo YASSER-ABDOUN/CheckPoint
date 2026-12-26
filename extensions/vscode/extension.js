@@ -51,16 +51,29 @@ function valid(file) {
     )
   );
 }
+function belongs(root, file) {
+  const rel = path.relative(root, file);
+  return (
+    !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep)
+  );
+}
+function samePath(a, b) {
+  return path.relative(a, b) === "";
+}
+function folderFor(items, item) {
+  return items
+    .filter((f) => f.group === "folder" && belongs(f.path, item.path))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+}
+function here(folder) {
+  return v.workspace.workspaceFolders?.some(
+    (f) => f.uri.scheme === "file" && samePath(f.uri.fsPath, folder.path),
+  );
+}
 async function gitInfo(selected) {
   const ext = v.extensions.getExtension("vscode.git");
   if (!ext?.isActive) return "";
   const lines = [];
-  const belongs = (root, file) => {
-    const rel = path.relative(root, file);
-    return (
-      !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep)
-    );
-  };
   const repos = [...ext.exports.getAPI(1).repositories].sort(
     (a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length,
   );
@@ -83,7 +96,7 @@ async function gitInfo(selected) {
         chosen.some((i) =>
           i.group === "folder"
             ? belongs(i.path, c.uri.fsPath)
-            : i.path === c.uri.fsPath,
+            : samePath(i.path, c.uri.fsPath),
         )
       )
         lines.push("M " + path.basename(c.uri.fsPath));
@@ -121,7 +134,7 @@ async function capture() {
     if (
       cwd?.scheme === "file" &&
       valid(cwd.fsPath) &&
-      !items.some((i) => i.path === cwd.fsPath)
+      !items.some((i) => samePath(i.path, cwd.fsPath))
     )
       items.push({
         kind: "code",
@@ -130,13 +143,22 @@ async function capture() {
         path: cwd.fsPath,
       });
   }
+  let unsupported = 0;
   for (const g of v.window.tabGroups.all)
     for (const tab of g.tabs) {
       const uri = tab.input?.uri;
-      if (uri?.scheme !== "file" || !valid(uri.fsPath)) continue;
+      if (
+        !(tab.input instanceof v.TabInputText) ||
+        uri?.scheme !== "file" ||
+        !valid(uri.fsPath)
+      ) {
+        unsupported++;
+        continue;
+      }
       const editor = v.window.visibleTextEditors.find(
         (e) =>
-          e.document.uri.toString() === uri.toString() &&
+          e.document.uri.scheme === "file" &&
+          samePath(e.document.uri.fsPath, uri.fsPath) &&
           e.viewColumn === g.viewColumn,
       );
       items.push({
@@ -150,6 +172,11 @@ async function capture() {
         scroll: editor?.visibleRanges[0]?.start.line || 0,
       });
     }
+  if (unsupported)
+    v.window.showWarningMessage(
+      unsupported +
+        " tabs omitted. Untitled, notebook, diff, virtual and restricted files cannot be captured.",
+    );
   const selected = await pick(
     items,
     "Save edits first. Checkpoint sends file references only.",
@@ -174,58 +201,109 @@ async function capture() {
     "Sent to Checkpoint. Refresh the capture preview.",
   );
 }
-async function restore() {
+// Only opaque transfer and slot identifiers cross the window boundary.
+const ticketKey = "checkpoint.handoff";
+async function restore(context, resume = false) {
+  let ticket = context.globalState.get(ticketKey);
+  if (resume && (!ticket || ticket.expires < Date.now())) return;
   const data = await exchange({ op: "restore" });
-  const list = await pick(
-    data.items.filter(
-      (i, n) => valid(i.path) && data.states[n] === "WaitingForCompanion",
-    ),
-    "Choose trusted local files and folders to reopen",
+  if (!v.workspace.isTrusted) return;
+  if (ticket?.transfer !== data.transfer || ticket?.expires < Date.now())
+    ticket = undefined;
+  const allowed = data.items.filter(
+    (i, n) =>
+      valid(i.path) &&
+      (data.states[n] === "WaitingForCompanion" ||
+        (data.states[n] === "LaunchRequested" &&
+          i.group === "folder" &&
+          here(i))),
   );
+  const list = resume
+    ? allowed.filter((i) => {
+        const root = folderFor(data.items, i);
+        return (
+          root && here(root) && ticket?.slots.includes(data.items.indexOf(i))
+        );
+      })
+    : await pick(allowed, "Choose trusted local files and folders to reopen");
   if (!list?.length) return;
-  let failed = 0;
-  for (const i of list.sort((a, b) => Number(a.active) - Number(b.active))) {
-    try {
-      const fields = { slot: data.items.indexOf(i), transfer: data.transfer };
+  const remote = list.filter((i) => i.group === "folder" && !here(i));
+  if (remote.length)
+    await context.globalState.update(ticketKey, {
+      expires: data.expires,
+      transfer: data.transfer,
+      slots: [
+        ...new Set([
+          ...(ticket?.slots || []),
+          ...list
+            .filter((i) => remote.includes(folderFor(data.items, i)))
+            .map((i) => data.items.indexOf(i)),
+        ]),
+      ],
+    });
+  let failed = 0,
+    waiting = 0;
+  for (const item of list.sort(
+    (a, b) => Number(!!a.active) - Number(!!b.active),
+  )) {
+    if (!v.workspace.isTrusted) return;
+    const slot = data.items.indexOf(item),
+      fields = { slot, transfer: data.transfer };
+    const root = folderFor(data.items, item);
+    if (item.group !== "folder" && root && !here(root)) {
+      waiting++;
+      continue;
+    }
+    const uri = v.Uri.file(item.path);
+    if (data.states[slot] !== "LaunchRequested")
       await exchange({ op: "begin", ...fields });
-      const uri = v.Uri.file(i.path);
-      if (i.group === "folder") {
-        if (!v.workspace.workspaceFolders?.some((f) => f.uri.fsPath === i.path))
+    let status = "Failed";
+    try {
+      if (item.group === "folder") {
+        if (!here(item)) {
+          if ((await v.workspace.fs.stat(uri)).type !== v.FileType.Directory)
+            throw Error();
           await v.commands.executeCommand("vscode.openFolder", uri, {
             forceNewWindow: true,
           });
-        await exchange({ op: "ack", ...fields, status: "PartiallyRestored" });
-        continue;
+          waiting++;
+          continue;
+        }
+      } else {
+        const doc = await v.workspace.openTextDocument(uri);
+        if (!v.workspace.isTrusted || (root && !here(root))) throw Error();
+        const editor = await v.window.showTextDocument(doc, {
+          preview: false,
+          viewColumn: Math.min(9, Math.max(1, Number(item.group) || 1)),
+        });
+        status = "PartiallyRestored";
+        const cursor = doc.validatePosition(
+          new v.Position(item.line, item.column),
+        );
+        editor.selection = new v.Selection(cursor, cursor);
+        const pos = doc.validatePosition(new v.Position(item.scroll, 0));
+        editor.revealRange(new v.Range(pos, pos), v.TextEditorRevealType.AtTop);
       }
-      const doc = await v.workspace.openTextDocument(uri);
-      const editor = await v.window.showTextDocument(doc, {
-        preview: false,
-        viewColumn: Math.min(9, Math.max(1, Number(i.group) || 1)),
-      });
-      const cursor = doc.validatePosition(new v.Position(i.line, i.column));
-      editor.selection = new v.Selection(cursor, cursor);
-      const pos = doc.validatePosition(new v.Position(i.scroll, 0));
-      editor.revealRange(new v.Range(pos, pos), v.TextEditorRevealType.AtTop);
-      await exchange({ op: "ack", ...fields, status: "Confirmed" });
+      status = "Confirmed";
     } catch {
-      await exchange({
-        op: "ack",
-        transfer: data.transfer,
-        slot: data.items.indexOf(i),
-        status: "Failed",
-      }).catch(() => undefined);
       failed++;
     }
+    await exchange({ op: "ack", ...fields, status });
   }
-  if (failed)
-    v.window.showWarningMessage(failed + " references were unavailable.");
+  if (waiting)
+    v.window.showInformationMessage(
+      "Waiting for the target workspace. If needed, run Checkpoint: Review and restore editors in that window.",
+    );
+  if (failed) v.window.showWarningMessage(failed + " references need review.");
 }
 exports.activate = (context) => {
+  if (v.workspace.isTrusted && v.workspace.workspaceFolders?.length)
+    void restore(context, true).catch(() => undefined);
   for (const [name, fn] of Object.entries({ capture, restore }))
     context.subscriptions.push(
       v.commands.registerCommand("checkpoint." + name, async () => {
         try {
-          if (v.workspace.isTrusted) await fn();
+          if (v.workspace.isTrusted) await fn(context);
         } catch {
           v.window.showErrorMessage(
             "Check the Checkpoint executable path, editor capture permission and message size.",

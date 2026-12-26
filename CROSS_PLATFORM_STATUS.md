@@ -1,4 +1,16 @@
-# Checkpoint 0.3.0 capability matrix
+# Checkpoint 0.3.1 capability matrix
+
+The 0.3.1 migration, capture review, restore ledger, storage, responsive shell and URL logic are shared. This cycle exercised Windows x64 only. Linux dependency resolution succeeded for x86_64-unknown-linux-gnu. No cross-compiled binary or runtime claim follows from dependency resolution. The editor path fixtures exercise Node win32 and posix comparisons. Case behavior on macOS volumes needs native testing. All companion, OS registration and multi-monitor claims below describe capabilities subject to the limitations in [testing](TESTING_REPORT.md).
+
+| New workflow | Windows | Linux and macOS |
+| --- | --- | --- |
+| Database upgrade | Isolated concurrent migration and rollback tests passed | Requires native credential service and migration fixtures |
+| Export replacement | Writer success, refusal and injected error tested | Native picker, filesystem permissions and replacement need testing |
+| Data folder | Fixed application directory only, interactive opening pending | Fixed application directory source path, native opening pending |
+| Shortcut scopes | Conflict validation tested with no OS registrations | Validate system reservations and Wayland behavior on native hosts |
+| Local wallpaper | Bounded decoder exercised using generated image | Picker and rendering need native tests |
+| Tauri distribution | Unsigned local preview, WebView2 required | No validated packages |
+
 
 The only available build and test host was Windows x64. Linux and macOS entries describe source implementations or known gaps. No native Unix run or CI pass is claimed.
 

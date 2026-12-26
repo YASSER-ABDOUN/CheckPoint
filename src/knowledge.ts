@@ -1,5 +1,5 @@
 import { t } from "./locale";
-export const edition = "0.3.0";
+export const edition = "0.3.1";
 export const articles = [
   [
     "New Checkpoint",

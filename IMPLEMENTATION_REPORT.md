@@ -1,3 +1,158 @@
+# Checkpoint v0.3.1 · Reliability, Performance & User Experience Update
+
+Local Windows x64 engineering preview · December 2026. Earlier 0.3.0 results follow the current report for traceability.
+
+## 1. Executive summary
+
+The upgrade extends the existing Tauri 2 desktop app. Checkpoint keeps references to supported resources, their layouts and selected context. Save files in their original editors. The program cannot preserve unsaved contents, terminal processes or application memory. The current branch contains the local implementation and tests. No remote operation, installation, signing or public release was performed.
+
+## 2. Starting commit
+
+development-v0.3.1 started at 04b7b47648d78b05a98a9624c1639a05a377e78b, the same commit as the supplied development-v0.3.0 baseline. The initial working tree was clean. A full Git bundle was created and verified in ignored .tools before changes.
+
+## 3. Baseline
+
+The frontend built and passed lint and 16 Vitest cases. URL, browser and Git fixtures passed. Rust formatting, strict Clippy, 26 native unit tests and one Windows integration passed. Three opt-in tests were excluded.
+
+## 4. Confirmed issues
+
+[The regression ledger](BUG_TRACKER.md) records 23 issue groups for this cycle, including two visual or keyboard regressions found during implementation. It separates source evidence, synthetic verification and native limitations. Historical counts are independent.
+
+## 5. P0 corrections
+
+CP31-01 through CP31-04 cover migration ownership, reviewed selection loss, preview ownership and atomic deletion. A stale target aborts the entire batch. Purge operates on eligible trash records. Explicit full local data removal remains a separate destructive workflow.
+
+## 6. P1 corrections
+
+CP31-23 adds bounded expiry and cleanup of orphaned transfer and backup state. CP31-05 through CP31-17 cover file replacement, passphrase policy, retry deadlines, restore states, duplicate reservations, URL rules, selective revocation, editor routing, pinning, comparison direction, shortcuts, preference conflicts and provider feedback. Hardware and provider checks are identified separately in the ledger.
+
+## 7. P2 improvements
+
+CP31-18 through CP31-22 cover navigation context, health classification, cache limits, keyboard focus and localized title layout. The update also adds background controls and storage analysis.
+
+## 8. Independent findings
+
+The fresh database integration caught an unnecessary empty pin record. The minimum-width Arabic screenshot exposed broken word wrapping that did not trigger an overflow warning. The assistant Escape path left keyboard focus in a hidden editor. Each now has a regression check.
+
+## 9. Already working
+
+The prior implementation already separated retrieving a transfer from claiming a resource. Browser grouping already incorporated profile identity. Executable trust, distinct native window matching, bounded placement checks, reduced transparency and offline help were retained.
+
+## 10. Not reproduced
+
+The claim that Node's path.relative always mishandles Windows case could not be reproduced in the platform comparison fixtures. Direct equality checks were replaced where relevant. Case-sensitive macOS volume behavior remains a manual test.
+
+## 11. UI changes
+
+Home offers a quick-save target. Project cards add latest capture time, counts and scheduling state. The inspector progressively reveals resources. Restore shows per-state totals, optional safety save and independent attempts. Settings adds dirty-state feedback, revision-safe Apply, Revert and an optional local background preview. Existing glass, solid and reduced-motion modes remain available.
+
+## 12. Controls
+
+Added Open data folder, storage refresh, background selection, selective globals, assistant visibility, per-item and selected permanent deletion, Empty trash, timed Undo, select visible, clear filters, backup confirmation and retry controls. Back and Forward reflect history availability. The provider test requests the model list after consent.
+
+## 13. Architecture
+
+React renders scoped results. Pure selection, tag and restore transitions live in model.ts and restoration.ts. store.ts coordinates IPC, navigation and undo. Rust owns file selection, image decoding, encrypted state, migrations and privileged actions. The browser host checks origins and profiles. Editor startup processes approved slots in a matching trusted folder.
+
+## 14. Database
+
+Schema 4 adds capture_order with cascading ownership. Existing scripts remain unchanged. Migration checks and default creation share a transaction. A verified pre-migration copy precedes changes to existing supported databases. Capture timestamps survive organization edits. Metadata-only toggles avoid copying a full version. See [migration guidance](docs/migrations.md).
+
+## 15. Performance
+
+[Measurements](PERFORMANCE_REPORT.md) cover synthetic libraries from 10 through 10,000 checkpoints, full versus paged load, exact tags, journal modes and rendering. Large protected searches still take seconds. WAL remains experimental pending crash and sidecar testing.
+
+## 16. Privacy
+
+Required capture permissions and project scope are checked before writing. URL exceptions are limited to contextual developer routes. Revoked slots are cleared individually. A privacy switch invalidates prohibited transfers and AI requests. Only approved local files can supply wallpapers. Portable encryption stays compatible. Never share local data or the verified Git bundle as part of a distribution.
+
+## 17. Integrations
+
+Capture content and transfer receipts now have separate expiration periods. The browser reports safe counts and retries failed slots. VS Code uses an opaque transfer ticket for window handoff and flags unsupported tabs. Companion protocol tests use a disposable profile. Actual browser toolbars and a live multi-window editor still need validation.
+
+## 18. Dependencies
+
+Removed unused motion and its unused transitives. Promoted tempfile to a runtime dependency and referenced the already locked zeroize directly. The Rust audit reports three transitive maintenance notices on the Linux single-instance path. [Security notes](SECURITY.md) link the advisories.
+
+## 19. Files added
+
+- src-tauri/migrations/004.sql
+- src/Wallpaper.tsx
+- tests/editor-window.mjs
+- tests/upgrade.test.ts
+- PERFORMANCE_REPORT.md
+
+## 20. Files removed
+
+No tracked source files removed. Generated outputs and the recovery bundle remain ignored.
+
+## 21. Modified areas
+
+Package and Cargo manifests and locks, Tauri config, both companions, release staging, Rust assistant, backup, bridge, catalog, commands, database, main, model, platform adapters, scheduler, security and tests. Frontend capture, library, restore, settings, support, shared components, knowledge, main, materials, model, restore transitions, store and translations. Updated repository reports, README, roadmap, changelog, security guidance and relevant user and contributor guides. Use `git diff --name-only` and `git status --short` for the current file list including new files.
+
+## 22. Tests added
+
+Six concurrent connections across four schema states, incompatible schema rollback, atomic bulk operations, capture dates, selective revocation, replacement failure, retry timing, credentials policy, bounded raster inputs, URL contract, editor handoff, hardware key fallback, reviewed capture reconciliation, stale ledger results and title layout checks.
+
+## 23. Tests executed
+
+See [the testing report](TESTING_REPORT.md) for actual commands and isolation details. Windows reuse and both benchmark tests were run separately from the default Rust suite.
+
+## 24. Results
+
+The frontend build, lint, 22 Vitest tests, native format and strict lint, 36 Rust unit tests and one integration passed. The two benchmark tests and the opt-in Windows reuse fixture also passed. Browser delivery, shared URL, Git path, simulated editor handoff and native protocol checks passed. The headless matrix passed 96 layout combinations. Both native debug and release builds reached Home twice using temporary profiles. The release executable and NSIS and MSI installers reported 0.3.1. The final release binary contained the current CSS and JavaScript asset names.
+
+## 25. Screenshots
+
+The current synthetic captures are available locally in .tools, including review-840-ar-dark.png, review-1366-en-dark.png, assistant.png and stress.png. These ignored files are outside the distribution. The pre-fix minimum-width capture was inspected before its rerun and was overwritten by the harness. There is no archived before/after pair.
+
+## 26. Measurements
+
+The 1,000-checkpoint multi-resource fixture used 273,921 bytes for its initial library response and 10,956,101 bytes for the eager payload. The 10,000-entry protected search took 5.45 s in a debug run under load. The release desktop smoke reached Home in 5.326 s on first launch including onboarding and 2.534 s on repeat launch including polling. These measurements do not establish a sub-two-second target on the reference hardware. See the [performance report](PERFORMANCE_REPORT.md).
+
+## 27. Remaining known gaps
+
+Large protected searches, interrupted handoffs, cross-profile duplicate visibility, UI state across every filter combination, free-space estimates and dedicated temporary-file review remain limited. A root error screen offers retry. There is no automatic database reconstruction. The assistant uses a fixed dock. See [limitations](docs/limitations.md).
+
+## 28. Unverified native behavior
+
+Linux and macOS builds, live providers, enterprise restrictions, real multi-profile browsers, live VS Code activation, screen-reader output, mixed-DPI placement, system shortcut reservation, cold startup on reference hardware and real installer lifecycle tests remain unverified.
+
+## 29. Manual acceptance checklist
+
+- Use a disposable Windows account with WebView2. Check installer first launch, upgrade from a synthetic 0.3.0 library, rollback using its copy and uninstall with data preserved.
+- Review Arabic, French and English at high scaling with a keyboard and screen reader. Check shortcut conflict recovery without taking over user shortcuts.
+- Try mixed-DPI and missing-monitor placement with disposable windows. Review partial reports, timeout, cancellation, resume and safety-save failure.
+- Test a disposable browser profile and two trusted editor windows, then revoke a single exclusion during delivery. Check failed-only retries.
+- Exercise locked destination, low storage, sleep, backup recovery and interrupted transfer cases. Check model listing and cancellation only with explicitly approved test providers.
+
+## 30. Run locally
+
+For the portable build extract the full ZIP. From the project root in PowerShell run
+
+```powershell
+.\release\0.3.1\Checkpoint\checkpoint.exe
+```
+
+Keep WebView2Loader.dll next to the executable. For development with the ignored GNU environment use
+
+```powershell
+. ./tools/local.ps1
+npm.cmd run tauri dev
+```
+
+For a clean machine follow [setup](README.md). Normal application launches use the current user's profile. Keep test launches isolated.
+
+## 31. Release readiness
+
+Unsigned Windows x64 preview for local review. Distribution beyond a controlled test requires the outstanding native qualification and signing decisions. No GitHub release, tag or push was requested or made.
+
+## 32. Next priorities
+
+Validate installer upgrades and recovery before wider distribution, run native companion and Unix acceptance, then improve incremental search for very large protected libraries. Track the Linux dependency transition in the parent plugin. Keep cloud, additional browser families, widgets, templates and auto-updates on the roadmap.
+
+---
+
 # Checkpoint 0.3.0 implementation and release report
 
 25 December 2026 · Windows x64 local preview · Baseline b72a9219297d51875495121be676dc1560780285

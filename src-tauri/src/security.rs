@@ -110,12 +110,12 @@ pub fn portable(mut data: Vec<u8>, pass: &str, encrypt: bool) -> Res<Vec<u8>> {
         header.copy_from_slice(&data[..39]);
         data.drain(..39);
     }
-    let mut key = [0; 32];
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
     argon2::Argon2::default()
-        .hash_password_into(pass.as_bytes(), &header[11..27], &mut key)
+        .hash_password_into(pass.as_bytes(), &header[11..27], &mut *key)
         .map_err(|_| "Key derivation failed")?;
-    let cipher = Aes256Gcm::new((&key).into());
-    key.fill(0);
+    let cipher = Aes256Gcm::new((&*key).into());
+    drop(key);
     let nonce = Nonce::from_slice(&header[27..]);
     if encrypt {
         cipher

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useEffectEvent, useRef } from "react";
 import {
   Camera,
   RotateCw,
@@ -25,6 +25,7 @@ import {
 } from "./store";
 import {
   Box,
+  Passphrases,
   Field,
   Toggle,
   Choice,
@@ -35,6 +36,10 @@ import {
 } from "./common";
 import {
   blankProject,
+  identity,
+  reconcileScan,
+  validPassphrase,
+  type ScanResult,
   selection,
   scopes,
   categories,
@@ -117,13 +122,13 @@ export function ProjectDialog() {
       <p>{t("Scope help")}</p>
       <details>
         <summary>{t("Capture preferences")}</summary>
-        <p>{t("Project exclusions")}</p>
+        <p>{t("Choose what to save")}</p>
         <div className="row wrap">
           {categories.map((k) => (
             <Toggle
               key={k}
               label={k}
-              on={p.skip.includes(k)}
+              on={!p.skip.includes(k)}
               change={() => patch({ skip: toggle(p.skip, k) })}
             />
           ))}
@@ -173,7 +178,27 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
   const [owned, mark] = useState<number[]>([]),
     [scope, scopeTo] = useState("custom");
   const [custom, setCustom] = useState<number[]>([]);
-  const ticket = useRef(0);
+  const ticket = useRef(0),
+    scanTicket = useRef(0),
+    submitted = useRef(false);
+  const omitted = useRef(new Set<string>());
+  const [search, filter] = useState("");
+  const [retained, retain] = useState<number[]>([]);
+  const [reviewed, review] = useState(false);
+  const dirty = useRef(false);
+  function remember(ids: number[]) {
+    dirty.current = true;
+    scopeTo("custom");
+    for (let n = 0; n < s.items.length; n++) {
+      const key = identity(s.items[n]);
+      if (ids.includes(n)) omitted.current.delete(key);
+      else omitted.current.add(key);
+    }
+    select(ids);
+  }
+  async function dismiss() {
+    if (!dirty.current || (await ask(t("Discard changes?")))) modal();
+  }
   function select(ids: number[]) {
     ticket.current++;
     setSelected(ids);
@@ -186,56 +211,95 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
     }
   }, [prefs.privacy, prefs.shots]);
   const d = s.details;
-  const patch = (v: Partial<Details>) =>
-    save({ ...s, details: { ...d, ...v } });
+  const patch = (v: Partial<Details>) => {
+    dirty.current = true;
+    save((prev) => ({ ...prev, details: { ...prev.details, ...v } }));
+  };
   const project = lib!.projects.find((p) => p.id === s.project)!;
-  async function scan(id: string) {
-    select([]);
+  async function scan(id: string, forceMode?: string) {
+    const request = ++scanTicket.current;
+    const same = id === s.project;
+    const previous = same ? s.items : [];
+    const checked = reviewed ? selected : previous.map((_, n) => n);
+    ticket.current++;
+    save((prev) => ({ ...prev, details: { ...prev.details, shot: "" } }));
     load(true);
     try {
-      const data = await api<{
-        items: Item[];
-        owned: number[];
-        custom?: number[];
-        git: string;
-      }>("scan", {
-        project: id,
-      });
-      save({
-        ...s,
-        project: id,
-        items: data.items,
-        slot: id === s.project ? s.slot : 0,
-        details: { ...d, git: data.git, shot: "", imported: false },
-      });
+      const data = await api<ScanResult>("scan", { project: id, previous });
+      if (request !== scanTicket.current) return;
+      if (!same) omitted.current.clear();
       const mode =
-        get().lib!.projects.find((p) => p.id === id)?.scope || "project";
-      scopeTo(mode);
+        forceMode ??
+        (same && reviewed
+          ? scope
+          : get().lib!.projects.find((p) => p.id === id)?.scope || "project");
+      const merged = reconcileScan(
+        previous,
+        checked,
+        data,
+        mode,
+        omitted.current,
+      );
+      save((prev) => ({
+        ...prev,
+        project: id,
+        slot: same ? prev.slot : 0,
+        items: merged.items,
+        details: { ...prev.details, git: data.git, shot: "" },
+      }));
       mark(data.owned ?? []);
       setCustom(data.custom ?? []);
-      select(selection(data.items, data.owned ?? [], mode, data.custom));
+      scopeTo(mode);
+      retain(merged.retained);
+      review(true);
+      setSelected(merged.selected);
     } catch (e) {
-      fail(e);
+      if (request === scanTicket.current) fail(e);
     } finally {
-      load(false);
+      if (request === scanTicket.current) load(false);
     }
   }
+  const firstScan = useEffectEvent(() => void scan(initial.project));
   useEffect(() => {
-    if (!edit) void scan(initial.project);
-  }, []);
+    if (!edit) firstScan();
+    return () => {
+      scanTicket.current++;
+      ticket.current++;
+    };
+  }, [edit, initial.project]);
   const pick = (kind: Kind) =>
     run(async () => {
-      const item = await api<Item>("pick", { kind });
-      save({ ...s, items: [...s.items, item] });
-      select([...selected, s.items.length]);
+      load(true);
+      try {
+        const item = await api<Item>("pick", { kind });
+        const n = s.items.findIndex(
+          (other) => identity(item) === identity(other),
+        );
+        const index = n < 0 ? s.items.length : n;
+        const items = [...s.items];
+        items[index] = { ...item, origin: "manual" };
+        save((prev) => ({ ...prev, items }));
+        dirty.current = true;
+        omitted.current.delete(identity(item));
+        select([...new Set([...selected, index])]);
+      } finally {
+        load(false);
+      }
     });
+  const matches = (item: Item) =>
+    (item.name + " " + item.path)
+      .toLowerCase()
+      .includes(search.trim().toLowerCase());
   async function submit() {
+    if (submitted.current || loading) return;
     if (
       s.id &&
       !edit &&
       !(await ask(t("Overwrite") + " · " + initial.details.name + "?"))
     )
       return;
+    if (submitted.current) return;
+    submitted.current = true;
     load(true);
     try {
       const payload = {
@@ -256,11 +320,14 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
       const id = edit
         ? await mutate("edit", { id: s.id, updated: s.updated, details: d })
         : await mutate(s.id ? "overwrite" : "create", { save: payload });
+      const savedId = id || s.id;
       modal(
         edit ? "details" : "saved",
-        get().lib!.saves.find((v) => v.id === (id || s.id)),
+        get().lib!.saves.find((v) => v.id === savedId) ??
+          (await api<Save>("full", { id: savedId })),
       );
     } finally {
+      submitted.current = false;
       load(false);
     }
   }
@@ -277,6 +344,7 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
     await scan(s.project);
   }
   function updateItem(index: number, patch: Partial<Item>) {
+    dirty.current = true;
     save({
       ...s,
       items: s.items.map((v, j) => (j === index ? { ...v, ...patch } : v)),
@@ -299,6 +367,7 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
             ? "Checkpoint details"
             : "Capture preview"
       }
+      close={() => run(dismiss)}
       locked={loading}
     >
       {!edit && (
@@ -325,11 +394,53 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
               select(selection(s.items, owned, mode, custom));
             }}
           />
+          {s.id && (
+            <p>
+              {t("Overwrite")} · <bdi>{initial.details.name}</bdi> ·{" "}
+              {initial.items.length} → {selected.length}
+            </p>
+          )}
+          {retained.length > 0 && (
+            <p className="warning">
+              {t("Review retained resources")} · {retained.length}
+            </p>
+          )}
+          <input
+            type="search"
+            aria-label={t("Search resources")}
+            placeholder={t("Search resources")}
+            value={search}
+            onChange={(e) => filter(e.target.value)}
+          />
+          {!selected.length && (
+            <div className="row wrap">
+              <p>{t("No matching resources")}</p>
+              <button
+                className="surface"
+                onClick={() => {
+                  scopeTo("workspace");
+                  select(selection(s.items, owned, "workspace"));
+                }}
+              >
+                {t("workspace")}
+              </button>
+              <button
+                onClick={() =>
+                  run(async () => {
+                    if (!dirty.current || (await ask(t("Discard changes?"))))
+                      modal("project", undefined, project);
+                  })
+                }
+              >
+                {t("Edit project")}
+              </button>
+            </div>
+          )}
           <div className="row wrap">
             {!selected.length && (
               <small role="status">{t("Select at least one resource")}</small>
             )}
-            <button onClick={() => select(s.items.map((_, i) => i))}>
+            <button onClick={() => remember(s.items.map((_, i) => i))}>
               {t("Select all")}
             </button>
             {selected.length > 0 && (
@@ -369,14 +480,14 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
                       project: { ...project, scope: "custom", refs },
                     });
                     scopeTo("custom");
-                    await scan(s.project);
+                    await scan(s.project, "custom");
                   })
                 }
               >
                 {t("Remember references")}
               </button>
             )}
-            <button onClick={() => select([])}>{t("Deselect all")}</button>
+            <button onClick={() => remember([])}>{t("Deselect all")}</button>
             <button onClick={() => expand(!all)}>
               {t(all ? "Collapse" : "Expand")}
             </button>
@@ -388,26 +499,43 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
           </div>
           {categories.map(
             (k) =>
-              s.items.some((i) => i.kind === k) && (
+              s.items.some((i) => i.kind === k && matches(i)) && (
                 <details className="panel" key={k} open={all}>
                   <summary>
                     {t(k)} · {s.items.filter((i) => i.kind === k).length}
                   </summary>
+                  <button
+                    className="link"
+                    onClick={() => {
+                      const ids = s.items.flatMap((item, n) =>
+                        item.kind === k && matches(item) ? [n] : [],
+                      );
+                      remember(
+                        ids.every((n) => selected.includes(n))
+                          ? selected.filter((n) => !ids.includes(n))
+                          : [...new Set([...selected, ...ids])],
+                      );
+                    }}
+                  >
+                    {t("Toggle category")}
+                  </button>
                   {s.items.map(
                     (i, n) =>
-                      i.kind === k && (
+                      i.kind === k &&
+                      matches(i) && (
                         <div key={n} className="item row wrap">
                           <label className="grow row">
                             <input
                               type="checkbox"
                               checked={selected.includes(n)}
                               onChange={() => {
-                                scopeTo("custom");
-                                select(toggle(selected, n));
-                                if (d.shot) patch({ shot: "" });
+                                remember(toggle(selected, n));
                               }}
                             />
                             <Line i={i} />
+                            {retained.includes(n) && (
+                              <small>{t("Retained")}</small>
+                            )}
                           </label>
                           {k === "app" &&
                             prefs.shots &&
@@ -511,22 +639,25 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
               change={(v) => save({ ...s, slot: Number(v) })}
             />
           )}
-          <Field
-            label="Description"
-            value={d.description}
-            change={(description) => patch({ description })}
-          />
-          <div className="pair">
-            {(["task", "notes", "next", "blockers"] as const).map((k) => (
-              <Field
-                key={k}
-                label={k}
-                value={d[k]}
-                change={(v) => patch({ [k]: v })}
-                multi
-              />
-            ))}
-          </div>
+          <details>
+            <summary>{t("Additional details")}</summary>
+            <Field
+              label="Description"
+              value={d.description}
+              change={(description) => patch({ description })}
+            />
+            <div className="pair">
+              {(["task", "notes", "next", "blockers"] as const).map((k) => (
+                <Field
+                  key={k}
+                  label={k}
+                  value={d[k]}
+                  change={(v) => patch({ [k]: v })}
+                  multi
+                />
+              ))}
+            </div>
+          </details>
           <Field
             label="Tags"
             value={d.tags}
@@ -564,7 +695,10 @@ export function Capture({ initial, edit }: { initial: Save; edit: boolean }) {
           )}
           <button
             className="primary"
-            disabled={(!edit && !selected.length) || (!!step && !d.name.trim())}
+            disabled={
+              (!edit && (!reviewed || !selected.length)) ||
+              (!!step && !d.name.trim())
+            }
             onClick={() => (step ? run(submit) : next(1))}
           >
             {step ? t("Save") : t("Next") + " · " + selected.length}
@@ -593,6 +727,7 @@ export function Saved({ s }: { s: Save }) {
 }
 export function Transfer({ s }: { s?: Save }) {
   const [password, pass] = useState(""),
+    [confirm, repeat] = useState(""),
     [preview, show] = useState<Save>(),
     [project, choose] = useState(current().id),
     [busy, wait] = useState(false);
@@ -612,6 +747,7 @@ export function Transfer({ s }: { s?: Save }) {
       } else show(await api<Save>("import", { password }));
     } finally {
       pass("");
+      repeat("");
       wait(false);
     }
   }
@@ -633,16 +769,11 @@ export function Transfer({ s }: { s?: Save }) {
         </>
       ) : (
         <>
-          <p>
-            {t(
-              "Encrypted .checkpoint file · Use at least 12 characters. Keep this passphrase safe.",
-            )}
-          </p>
-          <Field
-            label="Passphrase"
-            type="password"
+          <Passphrases
             value={password}
-            change={pass}
+            setValue={pass}
+            confirm={s ? confirm : undefined}
+            repeat={repeat}
           />
         </>
       )}
@@ -652,7 +783,10 @@ export function Transfer({ s }: { s?: Save }) {
         <div className="foot">
           <button
             className="primary"
-            disabled={!preview && password.length < 12}
+            disabled={
+              !preview &&
+              (!validPassphrase(password) || (!!s && password !== confirm))
+            }
             onClick={() => run(submit)}
           >
             {t(preview ? "Confirm" : s ? "Export" : "Preview")}

@@ -1,5 +1,12 @@
 # Troubleshooting
 
+- **Settings changed** means another operation updated the stored preferences. Choose Revert to reload them and apply your edit again.
+- **Safety save failed** means restore stopped before launching the selection. Check the named project, capture approval and matching resources.
+- **Transfer expired** requires a fresh request. First check whether a browser or editor already opened some items.
+- **Partial layout** means at least one placement or resource was only partly verified. Review the original selection and individual attempts before retrying.
+- **Backup failures** appear in Storage and Diagnostics. Check available space and permissions on the account data directory, then wait for the retry shown.
+
+
 Start with Settings → Diagnostics → Run diagnostics. Copy the sanitized report only after reviewing it. Keep any screenshot of the restore dialog private. That dialog can contain local paths and notes.
 
 | Symptom | Meaning and next step |

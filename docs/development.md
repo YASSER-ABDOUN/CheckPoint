@@ -1,5 +1,8 @@
 # Development
 
+The 0.3.1 suites also include `node tests/editor-window.mjs`, `node tests/companions.mjs` after building the Windows release binary, and `node tests/ui-smoke.mjs` after the production frontend build. Inside src-tauri use `cargo test --locked --bin checkpoint -- --ignored --nocapture measure_scale benchmark_library --test-threads=1` for the isolated synthetic benchmarks. Do not run every ignored test indiscriminately. Some require interactive native applications.
+
+
 Use the prerequisites and run commands in the root README. The Vite server uses loopback port 1420. A web browser alone cannot call the native backend. Use Tauri dev for real functionality.
 
 ```powershell

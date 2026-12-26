@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::Security::Credentials::*;
 
 struct Request {
+    port: u16,
     token: String,
     created: i64,
     provider: String,
@@ -92,6 +93,7 @@ pub fn credential(remove: bool) -> Res<()> {
 fn plan(p: &Prefs, text: String) -> Res<Request> {
     check(
         !p.privacy
+            && !p.hide_assistant
             && matches!(p.ai.as_str(), "ollama" | "openai")
             && !text.trim().is_empty()
             && valid(&text, 12000),
@@ -105,9 +107,10 @@ fn plan(p: &Prefs, text: String) -> Res<Request> {
                 .all(|c| c.is_ascii_alphanumeric() || b"/:._-".contains(&c)),
         "CP-404",
     )?;
-    let body=json!({"stream":true,"model":p.model,"messages":[{"role":"system","content":"You provide read-only Checkpoint help. Use only supplied help articles. Never claim actions or recommend running commands. Clearly distinguish evidence from guesses. Answer in the question's language."},{"role":"user","content":text}]}).to_string();
+    let body=json!({"stream":true,"model":p.model,"messages":[{"role":"system","content":"You provide read-only Checkpoint help. Use only the supplied help articles and explicitly attached user context. Never claim actions or recommend running commands. Clearly distinguish evidence from guesses. Answer in the question's language."},{"role":"user","content":text}]}).to_string();
     Ok(Request {
         body,
+        port: p.ollama_port,
         token: id(),
         model: p.model.clone(),
         provider: p.ai.clone(),
@@ -139,8 +142,10 @@ pub fn cancel() {
 fn authorize(r: &Request, p: &Prefs, token: &str) -> Res<()> {
     check(
         !p.privacy
+            && !p.hide_assistant
             && r.provider == p.ai
             && r.model == p.model
+            && r.port == p.ollama_port
             && r.token == token
             && (0..120000).contains(&(now() - r.created)),
         "CP-405",
@@ -164,6 +169,7 @@ pub fn send(app: &AppHandle, token: String) -> Res<String> {
     };
     authorize(&r, &db()?.prefs()?, &token)?;
     let prefs = db()?.prefs()?;
+    authorize(&r, &prefs, &token)?;
     tauri::async_runtime::block_on(async {
         let job = {
             let mut lock = ACTIVE.lock().map_err(|_| "Cancelled")?;
@@ -189,12 +195,56 @@ fn client(total: u64) -> Res<reqwest::Client> {
         .build()
         .map_err(|_| CONNECTION.into())
 }
+pub fn test_provider() -> Res<&'static str> {
+    let p = db()?.prefs()?;
+    if p.ai == "offline" {
+        return Ok("offline");
+    }
+    check(!p.privacy && !p.hide_assistant, "CP-405")?;
+    if p.ai == "ollama" {
+        let installed = models()?;
+        check(
+            p.model.is_empty()
+                || installed
+                    .iter()
+                    .any(|name| name == &p.model || name.strip_suffix(":latest") == Some(&p.model)),
+            "CP-404",
+        )?;
+    } else {
+        check(p.ai == "openai", "CP-405")?;
+        let key: String = security::read(&std::fs::read(key_file()?).map_err(|_| "CP-402")?)?;
+        tauri::async_runtime::block_on(async {
+            let mut response = client(10)?
+                .get("https://api.openai.com/v1/models")
+                .bearer_auth(key)
+                .send()
+                .await
+                .map_err(|_| CONNECTION)?;
+            status(response.status().as_u16().into())?;
+            let mut buf = vec![];
+            while let Some(chunk) = response.chunk().await.map_err(|_| CONNECTION)? {
+                check(buf.len() + chunk.len() < 1000000, "CP-406")?;
+                buf.extend_from_slice(&chunk);
+            }
+            let obj: Value = serde_json::from_slice(&buf).map_err(|_| "CP-406")?;
+            let entries = obj["data"].as_array().ok_or("CP-406")?;
+            check(
+                p.model.is_empty() || entries.iter().any(|v| v["id"] == p.model),
+                "CP-404",
+            )
+        })?;
+    }
+    Ok("Connected")
+}
 pub fn models() -> Res<Vec<String>> {
     let p = db()?.prefs()?;
-    check(!p.privacy && p.ai == "ollama", "CP-405")?;
+    check(
+        !p.privacy && !p.hide_assistant && p.ai == "ollama" && p.ollama_port >= 1024,
+        "CP-405",
+    )?;
     tauri::async_runtime::block_on(async {
         let mut reply = client(10)?
-            .get("http://127.0.0.1:11434/api/tags")
+            .get(format!("http://127.0.0.1:{}/api/tags", p.ollama_port))
             .send()
             .await
             .map_err(|_| CONNECTION)?;
@@ -219,10 +269,11 @@ async fn stream(app: AppHandle, r: Request, epoch: u64, wait: u64) -> Res<String
     let token = r.token;
     let first = wait.clamp(30, 300).min(if cloud { 90 } else { 300 });
     let total = first * 3;
+    let local = format!("http://127.0.0.1:{}/api/chat", r.port);
     let url = if cloud {
         "https://api.openai.com/v1/chat/completions"
     } else {
-        "http://127.0.0.1:11434/api/chat"
+        &local
     };
     let mut req = client(total)?
         .post(url)
@@ -284,6 +335,7 @@ async fn stream(app: AppHandle, r: Request, epoch: u64, wait: u64) -> Res<String
             } else {
                 serde_json::from_str::<Value>(line).map_err(|_| "CP-406")?
             };
+            check(obj.get("error").is_none(), "CP-406")?;
             let part = if cloud {
                 &obj["choices"][0]["delta"]["content"]
             } else {

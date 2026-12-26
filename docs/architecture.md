@@ -1,5 +1,8 @@
 # Desktop architecture
 
+The schema 4 capture index decouples chronology from the revision used for stale-write checks. Bulk requests include saved ID, revision and deleted timestamp. The writer verifies each target before commit. Settings carry the previous preference snapshot and an optional project schedule revision. Editor handoff persists a transfer ID, expiry and slot indices in the VS Code profile. Paths remain in the consent-scoped native delivery.
+
+
 ## UI and data flow
 
 React 19 and Zustand use a single typed Tauri request boundary. The frontend is bundled locally. The library requests 40 summaries and a manual slot occupancy index. Project changes, searches and filters can request additional pages. Indexed summaries omit screenshots, icons, executable references and Git data. The inspector loads the full selected revision. Editing, comparison and restore use full saves. No action treats a summary as a replacement snapshot.

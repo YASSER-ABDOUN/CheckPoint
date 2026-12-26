@@ -1,4 +1,7 @@
-# Checkpoint 0.3.0 verification
+# Checkpoint 0.3.1 verification
+
+Run the additional editor-window harness alongside git-scope. Verify that a claimed folder waits for the trusted target window, a sibling path receives no files, and replay opens no duplicate. Test single and mixed invalid tabs, expired receipts, exact hostname matching, stale bulk selections, occupied slots, Unicode password byte boundaries and concurrent migration. Compare the current test report with the historical results before relying on platform support.
+
 
 Start with [current results](../TESTING_REPORT.md) and [regression inventory](../BUG_TRACKER.md). Use only disposable profiles and isolated fixture databases. See [development commands](development.md). New regression coverage includes protected long-note search and timing, pre-migration copy and OS checks, exact custom selection, retry backoff, screenshot rejection, backup file replacement, duplicate policies, scoped Git metadata and explicit assistant context. The following 0.2.0 tests are historical evidence.
 

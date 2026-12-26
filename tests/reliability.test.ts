@@ -35,6 +35,7 @@ describe("original restoration selection", () => {
   it("does not treat requested launches, partial layouts or skipped items as success", () => {
     for (const status of [
       "LaunchRequested",
+      "PositionApproximate",
       "ProcessStarted",
       "Skipped",
       "PartiallyRestored",
@@ -45,6 +46,21 @@ describe("original restoration selection", () => {
       expect(complete(l)).toBe(false);
     }
   });
+});
+it("rejects foreign acknowledgements and protects confirmed or partly positioned windows", () => {
+  let l = startLedger([1, 2]);
+  const pending = {
+    ...attempt(s, l, 1, "WaitingForCompanion"),
+    transfer: "id",
+    slot: 1,
+  };
+  l = update(l, 1, pending);
+  expect(update(l, 1, { ...pending, status: "Confirmed", slot: 0 })).toBe(l);
+  l = update(l, 1, { ...pending, status: "Confirmed" });
+  expect(update(l, 1, attempt(s, l, 1, "Failed"))).toBe(l);
+  l = update(l, 2, attempt(s, l, 2, "PositionApproximate"));
+  expect(subset(l, "Restore remaining")).toEqual([]);
+  expect(complete(l)).toBe(false);
 });
 const tab = {
   kind: "tab",

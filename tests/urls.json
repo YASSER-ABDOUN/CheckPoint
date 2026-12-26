@@ -1,67 +1,324 @@
 [
- [
-  "https://example.org/كتاب",
-  "strict",
-  true
- ],
- [
-  "https://example.org/my%20notes",
-  "strict",
-  true
- ],
- [
-  "https://example.org/authors",
-  "strict",
-  true
- ],
- [
-  "https://example.org/page?q=code",
-  "balanced",
-  true
- ],
- [
-  "https://école.fr/été",
-  "strict",
-  true
- ],
- [
-  "https://user:secret@test.org",
-  "full",
-  false
- ],
- [
-  "https://test.org/%74oken",
-  "strict",
-  false
- ],
- [
-  "https://test.org/%252f",
-  "full",
-  false
- ],
- [
-  "https://test.org/?code=x",
-  "full",
-  false
- ],
- [
-  "https://test.org/?token=x",
-  "full",
-  false
- ],
- [
-  "https://test.org/s/123",
-  "strict",
-  false
- ],
- [
-  "https://test.org/session/abc",
-  "strict",
-  false
- ],
- [
-  "https://test.org/file%2Fauth",
-  "strict",
-  false
- ]
+  {
+    "id": "url-1",
+    "description": "Arabic path",
+    "input": "https://example.org/كتاب",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://example.org/%D9%83%D8%AA%D8%A7%D8%A8",
+    "rejection": null
+  },
+  {
+    "id": "url-2",
+    "description": "Encoded blank",
+    "input": "https://example.org/my%20notes",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://example.org/my%20notes",
+    "rejection": null
+  },
+  {
+    "id": "url-3",
+    "description": "Public authors",
+    "input": "https://example.org/authors",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://example.org/authors",
+    "rejection": null
+  },
+  {
+    "id": "url-4",
+    "description": "Search term",
+    "input": "https://example.org/page?q=code",
+    "mode": "balanced",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://example.org/page?q=code",
+    "rejection": null
+  },
+  {
+    "id": "url-5",
+    "description": "International domain",
+    "input": "https://école.fr/été",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://xn--cole-9oa.fr/%C3%A9t%C3%A9",
+    "rejection": null
+  },
+  {
+    "id": "url-6",
+    "description": "Credentials",
+    "input": "https://user:secret@test.org",
+    "mode": "full",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "sensitive"
+  },
+  {
+    "id": "url-7",
+    "description": "Encoded secret",
+    "input": "https://test.org/%74oken",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "sensitive"
+  },
+  {
+    "id": "url-8",
+    "description": "Nested escape",
+    "input": "https://test.org/%252f",
+    "mode": "full",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "sensitive"
+  },
+  {
+    "id": "url-9",
+    "description": "Grant code",
+    "input": "https://test.org/?code=x",
+    "mode": "full",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "sensitive"
+  },
+  {
+    "id": "url-10",
+    "description": "Token parameter",
+    "input": "https://test.org/?token=x",
+    "mode": "full",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "sensitive"
+  },
+  {
+    "id": "url-11",
+    "description": "Share path",
+    "input": "https://test.org/s/123",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "sensitive"
+  },
+  {
+    "id": "url-12",
+    "description": "Session path",
+    "input": "https://test.org/session/abc",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "sensitive"
+  },
+  {
+    "id": "url-13",
+    "description": "Encoded slash",
+    "input": "https://test.org/file%2Fauth",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "sensitive"
+  },
+  {
+    "id": "url-14",
+    "description": "Public resource 13",
+    "input": "https://github.com/rust-lang/rust/commit/abababababababababababababababababababab",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://github.com/rust-lang/rust/commit/abababababababababababababababababababab",
+    "rejection": null
+  },
+  {
+    "id": "url-15",
+    "description": "Public resource 14",
+    "input": "https://www.npmjs.com/package/@tauri-apps/api",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://www.npmjs.com/package/@tauri-apps/api",
+    "rejection": null
+  },
+  {
+    "id": "url-16",
+    "description": "Public resource 15",
+    "input": "https://docs.rs/url/latest/url/struct.Url.html",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://docs.rs/url/latest/url/struct.Url.html",
+    "rejection": null
+  },
+  {
+    "id": "url-17",
+    "description": "Public resource 16",
+    "input": "https://example.org/%D9%83",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://example.org/%D9%83",
+    "rejection": null
+  },
+  {
+    "id": "url-18",
+    "description": "Public resource 17",
+    "input": "https://example.org/issues/239104",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://example.org/issues/239104",
+    "rejection": null
+  },
+  {
+    "id": "url-19",
+    "description": "Domain boundary box.com",
+    "input": "https://box.com/",
+    "mode": "strict",
+    "exclusions": [
+      "X.COM"
+    ],
+    "accepted": true,
+    "normalized": "https://box.com/",
+    "rejection": null
+  },
+  {
+    "id": "url-20",
+    "description": "Domain boundary dropbox.com",
+    "input": "https://dropbox.com/",
+    "mode": "strict",
+    "exclusions": [
+      "X.COM"
+    ],
+    "accepted": true,
+    "normalized": "https://dropbox.com/",
+    "rejection": null
+  },
+  {
+    "id": "url-21",
+    "description": "Domain boundary netflix.com",
+    "input": "https://netflix.com/",
+    "mode": "strict",
+    "exclusions": [
+      "X.COM"
+    ],
+    "accepted": true,
+    "normalized": "https://netflix.com/",
+    "rejection": null
+  },
+  {
+    "id": "url-22",
+    "description": "Domain boundary foo.X.com",
+    "input": "https://foo.X.com/",
+    "mode": "strict",
+    "exclusions": [
+      "X.COM"
+    ],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "excluded"
+  },
+  {
+    "id": "url-23",
+    "description": "Domain boundary x.com",
+    "input": "https://x.com/",
+    "mode": "strict",
+    "exclusions": [
+      "X.COM"
+    ],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "excluded"
+  },
+  {
+    "id": "url-24",
+    "description": "Domain boundary x.com.",
+    "input": "https://x.com./",
+    "mode": "strict",
+    "exclusions": [
+      "X.COM"
+    ],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "excluded"
+  },
+  {
+    "id": "url-25",
+    "description": "Invalid",
+    "input": "not a url",
+    "mode": "full",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "malformed"
+  },
+  {
+    "id": "url-26",
+    "description": "Unsupported",
+    "input": "file:///dev/null",
+    "mode": "full",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "protocol"
+  },
+  {
+    "id": "url-27",
+    "description": "Outside commit path",
+    "input": "https://example.org/abababababababababababababababababababab",
+    "mode": "full",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "sensitive"
+  },
+  {
+    "id": "url-28",
+    "description": "Email",
+    "input": "https://npmjs.com/package/other@user/a",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": false,
+    "normalized": null,
+    "rejection": "sensitive"
+  },
+  {
+    "id": "url-29",
+    "description": "Search",
+    "input": "https://example.org/?q=rust&src=a#frag",
+    "mode": "balanced",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://example.org/?q=rust",
+    "rejection": null
+  },
+  {
+    "id": "url-30",
+    "description": "Strip query",
+    "input": "https://example.org/?q=rust#frag",
+    "mode": "strict",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://example.org/",
+    "rejection": null
+  },
+  {
+    "id": "url-31",
+    "description": "Full",
+    "input": "https://example.org/?key2=1#frag",
+    "mode": "full",
+    "exclusions": [],
+    "accepted": true,
+    "normalized": "https://example.org/?key2=1#frag",
+    "rejection": null
+  }
 ]

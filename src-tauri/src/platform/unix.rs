@@ -255,6 +255,22 @@ pub fn pick(kind: &str) -> Res<Item> {
     }
     Ok(item)
 }
+pub fn open_data_folder() -> Res<()> {
+    let path = crate::bridge::home()?;
+    check(
+        path.symlink_metadata().is_ok_and(|m| m.is_dir()),
+        "Unsafe directory",
+    )?;
+    let path = CString::new(path.to_str().ok_or("Invalid destination")?)
+        .map_err(|_| "Invalid destination")?;
+    check(
+        unsafe { cp_open(path.as_ptr(), 0) } == 1,
+        "Cannot open data folder",
+    )
+}
+pub fn current_source(_: &Db, _: &Item) -> bool {
+    false
+}
 pub fn screenshot(_: &Db, _: &Item, _: &Project) -> Res<String> {
     Err("Unsupported".into())
 }

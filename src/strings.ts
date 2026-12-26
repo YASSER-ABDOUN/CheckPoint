@@ -441,8 +441,8 @@ Object.assign(strings, {
   ],
   "Keep backups": ["Copies à garder (1–50)", "النسخ المحتفظ بها (1–50)"],
   "Backup help": [
-    "La copie SQLite nécessite le compte Windows d’origine. Pour un autre PC, utilisez une archive chiffrée avec au moins 12 caractères. Copiez vos documents séparément. Les applications devront être réassociées.",
-    "تحتاج نسخة SQLite لحساب ويندوز الأصلي. لجهاز آخر استخدم أرشيفا مشفرا بعبارة من 12 حرفا على الأقل. انسخ مستنداتك منفصلة وأعد ربط التطبيقات.",
+    "Les copies locales dépendent du compte d’origine. Une archive portable exige 12 à 512 octets UTF-8. Copiez vos fichiers séparément.",
+    "ترتبط النسخة المحلية بالحساب الأصلي. تحتاج النسخة المحمولة إلى عبارة مرور من 12 إلى 512 بايت بترميز UTF-8. انسخ الملفات الأصلية بشكل منفصل.",
   ],
   "Review local backup": ["Vérifier une copie locale", "مراجعة نسخة محلية"],
   "Export portable backup": [
@@ -562,7 +562,7 @@ export const english: Record<string, string> = {
   "Backup hours": "Backup interval in hours (0 disables)",
   "Keep backups": "Scheduled copies to keep (1–50)",
   "Backup help":
-    "Local copies need the original Windows account. For another PC, create a portable backup with a passphrase of at least 12 characters. Copy your documents separately and re-link resources after recovery.",
+    "Local backups require the original account. Portable backups use 12–512 UTF-8 bytes. Copy referenced files separately.",
   "Key help":
     "Enter the API key in the native password field. Never enter your Windows password.",
   "Review help":
@@ -826,4 +826,207 @@ english["Configure scope"] =
 strings["Attach report"] = [
   "Joindre le diagnostic vérifié",
   "إرفاق التشخيص بعد المراجعة",
+];
+
+strings["Discard changes?"] = [
+  "Abandonner les modifications ?",
+  "هل تريد تجاهل التغييرات؟",
+];
+strings["Toggle category"] = [
+  "Inverser la sélection du groupe",
+  "تحديد الفئة أو إلغاء تحديدها",
+];
+english["Review retained resources"] =
+  "Review retained references that were not detected this time";
+strings["Review retained resources"] = [
+  "Vérifiez les anciennes références non détectées avant de sauvegarder",
+  "راجع المراجع السابقة التي لم تُكتشف قبل الحفظ",
+];
+strings["Retained"] = ["Conservé", "محتفظ به"];
+strings["Additional details"] = ["Détails supplémentaires", "تفاصيل إضافية"];
+strings["Search resources"] = [
+  "Rechercher dans les ressources",
+  "بحث في الموارد",
+];
+strings["Confirm passphrase"] = [
+  "Confirmer la phrase secrète",
+  "تأكيد عبارة المرور",
+];
+strings["Show passphrase"] = [
+  "Afficher la phrase secrète",
+  "إظهار عبارة المرور",
+];
+english["Passphrase guidance"] =
+  "Use 12–512 UTF-8 bytes. Confirm only for export. A forgotten passphrase cannot be recovered.";
+strings["Passphrase guidance"] = [
+  "12 à 512 octets UTF-8. Confirmation pour l’export seulement. Une phrase oubliée est irrécupérable.",
+  "من 12 إلى 512 بايت بترميز UTF-8. التأكيد للتصدير فقط. لا يمكن استرداد عبارة المرور عند نسيانها.",
+];
+english["Passphrases differ"] = "Passphrases do not match.";
+strings["Passphrases differ"] = [
+  "Les phrases ne correspondent pas.",
+  "عبارتا المرور غير متطابقتين.",
+];
+
+strings["Backup failures"] = ["Échecs consécutifs", "إخفاقات النسخ المتتالية"];
+strings["Last successful backup"] = [
+  "Dernière sauvegarde réussie",
+  "آخر نسخة احتياطية ناجحة",
+];
+strings["Next backup"] = ["Prochaine sauvegarde", "النسخة الاحتياطية التالية"];
+strings["Next retry"] = ["Nouvel essai", "إعادة المحاولة التالية"];
+strings["Open data folder"] = [
+  "Ouvrir le dossier de données",
+  "فتح مجلد البيانات",
+];
+strings["Measured files"] = ["Fichiers mesurés", "الملفات المقاسة"];
+strings["Scheduled backups"] = ["Sauvegardes planifiées", "النسخ المجدولة"];
+strings["Migration backups"] = ["Copies avant migration", "نسخ ما قبل الترقية"];
+strings["Encrypted records"] = ["Enregistrements chiffrés", "السجلات المشفّرة"];
+english["Storage accounting"] =
+  "Record sizes are included in SQLite. Deletion frees pages for reuse and may leave the file size unchanged.";
+strings["Storage accounting"] = [
+  "Ces valeurs sont incluses dans SQLite. Les pages libérées peuvent être réutilisées sans réduire le fichier.",
+  "هذه السجلات ضمن قاعدة البيانات. قد يُعاد استخدام المساحة بعد الحذف دون أن يتقلص حجم الملف.",
+];
+english["Remove companion"] = "Clear companion transfers";
+strings["Remove companion"] = [
+  "Effacer les échanges des extensions",
+  "مسح بيانات التبادل مع الإضافات",
+];
+english["Remove diagnostics"] = "Clear diagnostics";
+strings["Remove diagnostics"] = ["Effacer les erreurs", "مسح سجل الأخطاء"];
+
+strings["Offer a quick save before restore"] = [
+  "Proposer une sauvegarde rapide avant restauration",
+  "عرض حفظ سريع قبل الاستعادة",
+];
+strings["Save & Restore"] = ["Sauvegarder et restaurer", "حفظ واستعادة"];
+strings["Restore only"] = ["Restaurer uniquement", "استعادة فقط"];
+english["Safety save failed"] =
+  "Restore stopped because the quick save failed. Check scope and capture permissions.";
+strings["Safety save failed"] = [
+  "Aucune sauvegarde créée. Restauration interrompue. Vérifiez la portée et les autorisations.",
+  "توقفت الاستعادة لتعذّر الحفظ. راجع نطاق الالتقاط والأذونات.",
+];
+strings["Unconfirmed"] = ["Demande non confirmée", "طلب غير مؤكد"];
+
+strings["Editor companion"] = ["Extension d’éditeur", "إضافة المحرر"];
+strings["Installation unknown"] = ["Installation inconnue", "التثبيت غير مؤكد"];
+strings["Project changed"] = [
+  "Projet modifié. Rechargez avant de réessayer.",
+  "تغيّر المشروع. أعد تحميله قبل المحاولة.",
+];
+
+english["Purge"] = "Delete permanently";
+strings["Purge"] = ["Supprimer définitivement", "حذف نهائي"];
+english["Purge warning"] =
+  "This cannot be undone. Independent backups may still contain copies. Referenced files will remain untouched.";
+strings["Purge warning"] = [
+  "Cette action est irréversible. Les sauvegardes indépendantes peuvent contenir des copies. Les fichiers référencés restent intacts.",
+  "لا يمكن التراجع. قد تحتفظ النسخ الاحتياطية المستقلة بنسخ من السجلات. لن تُحذف الملفات الأصلية.",
+];
+strings["Moved to trash"] = ["Déplacé dans la corbeille", "نُقل إلى المحذوفات"];
+strings["Undo"] = ["Annuler", "تراجع"];
+strings["Empty trash"] = ["Vider la corbeille", "إفراغ المحذوفات"];
+strings["Select visible"] = [
+  "Sélectionner les éléments visibles",
+  "تحديد الظاهر",
+];
+strings["Clear filters"] = ["Réinitialiser les filtres", "مسح عوامل التصفية"];
+
+strings["Show assistant"] = [
+  "Afficher l’assistant flottant",
+  "عرض المساعد العائم",
+];
+strings["Ollama port"] = [
+  "Port Ollama (1024–65535)",
+  "منفذ Ollama ‏(1024–65535)",
+];
+english["Test provider permission"] =
+  "Request the model list without sending chat or workspace data?";
+strings["Test provider permission"] = [
+  "Lire la liste des modèles sans envoyer de conversation ni de données de travail ?",
+  "طلب قائمة النماذج دون إرسال محادثة أو بيانات عمل؟",
+];
+strings["Unsaved changes"] = [
+  "Modifications non enregistrées",
+  "تغييرات غير محفوظة",
+];
+strings["Revert"] = ["Rétablir", "إلغاء التغييرات"];
+english["Settings changed"] =
+  "Settings changed elsewhere. Revert to reload them.";
+strings["Settings changed"] = [
+  "Réglages modifiés ailleurs. Rétablissez-les avant de réessayer.",
+  "تغيّرت الإعدادات. أعد تحميلها قبل المحاولة.",
+];
+english["View unavailable"] =
+  "This view could not load. Retry to reload Checkpoint.";
+strings["View unavailable"] = [
+  "Impossible d’afficher cette page. Rechargez l’application.",
+  "تعذّر عرض هذه الصفحة. أعد تحميل التطبيق.",
+];
+english["Local account privacy"] =
+  "References stay on this device. Anyone using your unlocked account can access them.";
+strings["Local account privacy"] = [
+  "Les références restent sur cet appareil. Toute personne utilisant votre session ouverte peut y accéder.",
+  "تبقى المراجع على جهازك. من يستخدم حسابك المفتوح يستطيع الوصول إليها.",
+];
+strings["Clear search"] = ["Effacer la recherche", "مسح البحث"];
+
+strings["Local background"] = [
+  "Image locale · PNG ou JPEG",
+  "صورة محلية · PNG أو JPEG",
+];
+english["Invalid background"] = "Choose a local PNG or JPEG up to 12 MiB.";
+strings["Invalid background"] = [
+  "Sélectionnez un PNG ou JPEG local de 12 Mio maximum.",
+  "اختر ملف PNG أو JPEG محليًا بحجم لا يتجاوز 12 ميبيبايت.",
+];
+strings["Image placement"] = ["Position de l’image", "موضع الصورة"];
+english["cover"] = "Fill";
+strings["cover"] = ["Remplir", "ملء"];
+english["contain"] = "Fit";
+strings["contain"] = ["Ajuster", "احتواء"];
+english["center"] = "Center";
+strings["center"] = ["Centrer", "توسيط"];
+english["brightness"] = "Brightness";
+strings["brightness"] = ["Luminosité", "السطوع"];
+english["wallpaperOpacity"] = "Background opacity";
+strings["wallpaperOpacity"] = ["Opacité de l’image", "عتامة الصورة"];
+english["soften"] = "Background blur";
+strings["soften"] = ["Flou de l’image", "تمويه الصورة"];
+
+english["Partial"] = "Partially available";
+strings["Partial"] = ["Disponibilité partielle", "متاح جزئيًا"];
+
+english["Refresh library"] = "Refresh the library and try again.";
+strings["Refresh library"] = [
+  "Actualisez la bibliothèque puis réessayez.",
+  "حدّث المكتبة وأعد المحاولة.",
+];
+strings["Invalid settings"] = [
+  "Vérifiez les valeurs avant d’appliquer.",
+  "راجع القيم قبل تطبيق الإعدادات.",
+];
+strings["Incorrect file extension"] = [
+  "Vérifiez l’extension du fichier.",
+  "تحقق من امتداد الملف.",
+];
+strings["Choose a location outside application data"] = [
+  "Choisissez un emplacement hors du dossier des données de Checkpoint.",
+  "اختر موقعًا خارج مجلد بيانات التطبيق.",
+];
+strings["Storage unavailable"] = ["Stockage indisponible", "التخزين غير متاح"];
+strings["Unrecognized database"] = [
+  "Base non reconnue. Conservez le fichier original.",
+  "قاعدة بيانات غير معروفة. احتفظ بالملف الأصلي.",
+];
+strings["Newer database version"] = [
+  "Cette base nécessite une version plus récente.",
+  "تحتاج هذه القاعدة إلى نسخة أحدث من التطبيق.",
+];
+strings["Select at least one resource"] = [
+  "Sélectionnez au moins une ressource.",
+  "اختر موردًا واحدًا على الأقل.",
 ];

@@ -15,6 +15,9 @@ pub enum Request {
         token: String,
     },
     Models,
+    TestProvider,
+    Background,
+    PickBackground,
     StopAnswer,
     Query {
         criteria: crate::catalog::Query,
@@ -70,9 +73,13 @@ pub enum Request {
         id: String,
     },
     Preferences {
-        prefs: Prefs,
+        prefs: Box<Prefs>,
+        expected: Box<Prefs>,
+        schedule: Option<(String, i64, u32)>,
     },
     Scan {
+        #[serde(default)]
+        previous: Vec<Item>,
         project: String,
     },
     Pick {
@@ -101,6 +108,10 @@ pub enum Request {
     },
     Recover {
         id: String,
+    },
+    Bulk {
+        action: String,
+        targets: Vec<(String, i64, i64)>,
     },
     Versions {
         id: String,
@@ -152,6 +163,8 @@ pub enum Request {
     Clear {
         parts: Vec<String>,
     },
+    Storage,
+    OpenDataFolder,
     Removal,
     Schedule {
         project: String,
@@ -183,9 +196,24 @@ pub fn capture(db: &Db, project: &str, automatic: bool) -> Res<(Vec<Item>, Strin
     }
     Ok((items, git))
 }
-fn scan(db: &Db, project: &str) -> Res<Value> {
+fn scan(db: &Db, project: &str, previous: Vec<Item>) -> Res<Value> {
+    check(previous.len() <= 1000, "Too many captured items")?;
+    let prefs = db.prefs()?;
     let p = db.find(project)?;
-    let (items, git) = capture(db, project, false)?;
+    let (mut items, git) = capture(db, project, false)?;
+    for item in &mut items {
+        item.origin = match item.kind.as_str() {
+            "tab" => "browser",
+            "code" => "editor",
+            _ => "scan",
+        }
+        .into();
+    }
+    let allowed = previous
+        .iter()
+        .enumerate()
+        .filter_map(|(n, i)| (i.validate().is_ok() && prefs.allows(i, &p)).then_some(n))
+        .collect::<Vec<_>>();
     let owned = items
         .iter()
         .enumerate()
@@ -197,7 +225,7 @@ fn scan(db: &Db, project: &str) -> Res<Value> {
         .enumerate()
         .filter_map(|(n, i)| p.includes(i, "custom").then_some(n))
         .collect::<Vec<_>>();
-    Ok(json!({"custom":custom,"items":items,"git":git,"owned":owned}))
+    Ok(json!({"allowed":allowed,"custom":custom,"items":items,"git":git,"owned":owned}))
 }
 pub fn rolling(db: &Db, p: &Project) -> Res<()> {
     let (mut items, mut git) = capture(db, &p.id, true)?;
@@ -264,11 +292,29 @@ pub(crate) fn check_capture(db: &Db, s: &Save) -> Res<()> {
     )?;
     for i in &s.items {
         check(
-            prefs.allows(i, &p) && (s.kind != "auto" || p.includes(i, &p.scope)),
+            prefs.allows(i, &p) && (s.kind == "manual" || p.includes(i, &p.scope)),
             "This item is excluded",
         )?;
     }
     Ok(())
+}
+fn capture_write(db: &Db, save: Save, action: &str) -> Res<String> {
+    let tx = db.writer()?;
+    check_capture(db, &save)?;
+    if !save.details.shot.is_empty() {
+        let mut pending = SHOT.lock().map_err(|_| "Preview unavailable")?;
+        let (_, item, image) = pending.as_ref().ok_or("Preview expired")?;
+        check(
+            save.items.contains(item)
+                && *image == save.details.shot
+                && platform::current_source(db, item),
+            "Preview expired",
+        )?;
+        *pending = None;
+    }
+    let key = db.write_in_transaction(save, action)?;
+    sql(tx.commit())?;
+    Ok(key)
 }
 pub fn export_file(data: &[u8], extension: &str) -> Res<()> {
     export_stream(data, extension)
@@ -283,34 +329,143 @@ pub fn export_stream(mut data: impl Read, extension: &str) -> Res<()> {
         file.extension().is_some_and(|e| e == extension),
         "Incorrect file extension",
     )?;
-    let mut f = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&file)
-        .map_err(|_| "Choose a new file name")?;
-    if std::io::copy(&mut data, &mut f)
-        .and_then(|_| f.sync_all())
-        .is_err()
-    {
-        drop(f);
-        let _ = std::fs::remove_file(file);
-        return Err("Write failed. Check disk space.".into());
+    // Only native picker destinations are eligible. Never replace live state.
+    let dir = file
+        .parent()
+        .ok_or("Invalid destination")?
+        .canonicalize()
+        .map_err(|_| "Invalid destination")?;
+    check(
+        !dir.starts_with(
+            home()?
+                .canonicalize()
+                .map_err(|_| "Local storage unavailable")?,
+        ),
+        "Choose a location outside application data",
+    )?;
+    let approved = if file.try_exists().map_err(|_| "Invalid destination")? {
+        let (title, warning) = match db()?.prefs()?.lang.as_str() {
+            "fr" => (
+                "Remplacer le fichier ?",
+                "Le fichier existant sera remplacé.",
+            ),
+            "ar" => ("استبدال الملف؟", "سيستبدل الملف الحالي بالنسخة الجديدة."),
+            _ => (
+                "Replace existing file?",
+                "The current file will be replaced.",
+            ),
+        };
+        check(
+            rfd::MessageDialog::new()
+                .set_title(title)
+                .set_description(warning)
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                == rfd::MessageDialogResult::Yes,
+            "Cancelled",
+        )?;
+        true
+    } else {
+        false
+    };
+    write_export(&file, &mut data, approved)
+}
+fn write_export(file: &std::path::Path, mut data: impl Read, replace: bool) -> Res<()> {
+    const ERROR: &str = "Write failed. Check disk space.";
+    let dir = file.parent().ok_or(ERROR)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| ERROR)?;
+    std::io::copy(&mut data, &mut tmp)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|_| ERROR)?;
+    if replace {
+        check(
+            file.symlink_metadata().is_ok_and(|m| m.is_file()),
+            "Invalid destination",
+        )?;
+        tmp.persist(file).map_err(|_| ERROR)?;
+    } else {
+        tmp.persist_noclobber(file).map_err(|_| ERROR)?;
     }
     Ok(())
+}
+// Never accept a path or image bytes from IPC. Persist only the selected,
+// re-encoded preview on Apply. A new selection expires the previous ticket.
+static BACKGROUND: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+fn local_image(bytes: &[u8]) -> Res<String> {
+    use base64::Engine;
+    check(bytes.len() <= 12 * 1024 * 1024, "Invalid background")?;
+    let format = image::guess_format(bytes).map_err(|_| "Invalid background")?;
+    check(
+        matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg),
+        "Invalid background",
+    )?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|_| "Invalid background")?;
+    let scaled = decoded
+        .thumbnail(1920.min(decoded.width()), 1200.min(decoded.height()))
+        .to_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82)
+        .encode_image(&scaled)
+        .map_err(|_| "Invalid background")?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(jpeg))
 }
 pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
     use Request::*;
     let db = db()?;
     match r {
+        Background => return Ok(json!(db.get::<String>("wallpaper")?)),
+        PickBackground => {
+            let path = rfd::FileDialog::new()
+                .add_filter("PNG / JPEG", &["png", "jpg", "jpeg"])
+                .pick_file()
+                .ok_or("Cancelled")?;
+            check(
+                path.is_file() && !path.to_string_lossy().starts_with(r"\\") && !path.is_symlink(),
+                "Invalid background",
+            )?;
+            let mut data = Vec::new();
+            std::fs::File::open(path)
+                .map_err(|_| "Invalid background")?
+                .take(12 * 1024 * 1024 + 1)
+                .read_to_end(&mut data)
+                .map_err(|_| "Invalid background")?;
+            let pair = (id(), local_image(&data)?);
+            let preview = json!(pair);
+            *BACKGROUND.lock().map_err(|_| "Invalid background")? = Some(pair);
+            return Ok(preview);
+        }
         Credential { remove } => crate::assistant::credential(remove)?,
         Prepare { text } => return crate::assistant::prepare(text),
         SendQuestion { token } => return Ok(json!(crate::assistant::send(&app, token)?)),
+        TestProvider => return Ok(json!(crate::assistant::test_provider()?)),
         Models => return Ok(json!(crate::assistant::models()?)),
         StopAnswer => crate::assistant::cancel(),
         Query { criteria } => return Ok(json!(db.query(criteria)?)),
         Selected { ids } => return Ok(json!(db.selected(ids)?)),
-        Library => return Ok(json!(db.library()?)),
-        Project { project } => return Ok(json!(db.project(project)?)),
+        Library => {
+            let library = db.library()?;
+            crate::scheduler::start(app.clone());
+            return Ok(json!(library));
+        }
+        Project { project } => {
+            let tx = db.writer()?;
+            if !project.id.is_empty() {
+                check(
+                    db.find(&project.id)?.updated == project.updated,
+                    "Project changed",
+                )?;
+            }
+            let key = db.project(project)?;
+            crate::bridge::revalidate(&db, &db.prefs()?)?;
+            sql(tx.commit())?;
+            return Ok(json!(key));
+        }
         DuplicateProject { id } => return Ok(json!(db.duplicate_project(&id)?)),
         DeleteProject { id } => {
             let tx = sql(db.0.unchecked_transaction())?;
@@ -324,10 +479,20 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             for k in sql(keys)? {
                 check(!db.entry_protected(&k)?, "Unlock protected saves first")?;
             }
-            sql(db.0.execute("DELETE FROM projects WHERE id=?", [id]))?;
+            sql(db.0.execute("DELETE FROM projects WHERE id=?", [&id]))?;
+            sql(db
+                .0
+                .execute("DELETE FROM vault WHERE id=?", [format!("auto-{id}")]))?;
+            db.migrate_pins()?;
+            crate::bridge::revalidate(&db, &db.prefs()?)?;
             sql(tx.commit())?;
         }
-        Preferences { prefs } => {
+        Preferences {
+            prefs,
+            expected,
+            schedule,
+        } => {
+            let prefs = *prefs;
             check(
                 (30..=300).contains(&prefs.ai_wait)
                     && (600..=8000).contains(&prefs.verify_ms)
@@ -350,7 +515,40 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
                     && serde_json::to_vec(&prefs).is_ok_and(|v| v.len() < 256000),
                 "Invalid settings",
             )?;
+            crate::check_shortcuts(&prefs)?;
+            check(prefs.ollama_port >= 1024, "Invalid settings")?;
+            let tx = db.writer()?;
             let old = db.prefs()?;
+            check(old == *expected, "Settings changed")?;
+            check(
+                matches!(prefs.fit.as_str(), "cover" | "contain" | "center")
+                    && (40..=120).contains(&prefs.brightness)
+                    && prefs.wallpaper_opacity <= 100
+                    && prefs.soften <= 8,
+                "Invalid background",
+            )?;
+            if prefs.wallpaper != old.wallpaper {
+                if prefs.wallpaper.is_empty() {
+                    sql(db.0.execute("DELETE FROM vault WHERE id='wallpaper'", []))?;
+                } else {
+                    let guard = BACKGROUND.lock().map_err(|_| "Invalid background")?;
+                    let (_, image) = guard
+                        .as_ref()
+                        .filter(|(token, _)| token == &prefs.wallpaper)
+                        .ok_or("Invalid background")?;
+                    db.put("wallpaper", image)?;
+                }
+            }
+            if let Some((id, updated, auto)) = schedule {
+                let mut p = db.find(&id)?;
+                check(p.updated == updated, "Project changed")?;
+                p.auto = auto;
+                check(
+                    auto == 0 || (prefs.approved && p.reusable()),
+                    "Configure scope",
+                )?;
+                db.project(p)?;
+            }
             if prefs.privacy {
                 crate::catalog::clear_cache()
             }
@@ -361,27 +559,53 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             {
                 *SHOT.lock().map_err(|_| "Preview unavailable")? = None;
             }
-            if old.global != prefs.global || old.shortcuts != prefs.shortcuts {
+            let rebind = old.global != prefs.global
+                || old.shortcuts != prefs.shortcuts
+                || old.globals != prefs.globals
+                || old.assistant_key != prefs.assistant_key
+                || old.hide_assistant != prefs.hide_assistant;
+            if prefs.ai != old.ai
+                || prefs.model != old.model
+                || prefs.privacy
+                || prefs.hide_assistant
+                || prefs.ollama_port != old.ollama_port
+            {
+                crate::assistant::cancel()
+            }
+            if prefs.privacy || (old.approved && !prefs.approved) {
+                forget(&db, "")?;
+            } else if prefs.skip != old.skip
+                || prefs.exclude != old.exclude
+                || prefs.developer != old.developer
+            {
+                crate::bridge::revalidate(&db, &prefs)?;
+            }
+            db.put("prefs", &prefs)?;
+            if rebind {
                 if let Err(e) = crate::hotkeys(&app, &prefs) {
                     let _ = crate::hotkeys(&app, &old);
                     return Err(e);
                 }
             }
             if old.startup != prefs.startup {
-                startup(prefs.startup)?
+                if let Err(e) = startup(prefs.startup) {
+                    if rebind {
+                        let _ = crate::hotkeys(&app, &old);
+                    }
+                    return Err(e);
+                }
             }
-            if prefs.ai != old.ai || prefs.model != old.model || prefs.privacy {
-                crate::assistant::cancel()
+            if let Err(e) = sql(tx.commit()) {
+                if rebind {
+                    let _ = crate::hotkeys(&app, &old);
+                }
+                if old.startup != prefs.startup {
+                    let _ = startup(old.startup);
+                }
+                return Err(e);
             }
-            if old.privacy != prefs.privacy
-                || prefs.skip != old.skip
-                || old.exclude != prefs.exclude
-            {
-                forget(&db, "")?;
-            }
-            db.put("prefs", &prefs)?;
         }
-        Scan { project } => return scan(&db, &project),
+        Scan { project, previous } => return scan(&db, &project, previous),
         Pick { kind } => return Ok(json!(platform::pick(&kind)?)),
         Thumbnail { project, item } => {
             let shot = platform::screenshot(&db, &item, &db.find(&project)?)?;
@@ -389,14 +613,12 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             return Ok(json!(shot));
         }
         Create { mut save } => {
-            check_capture(&db, &save)?;
             save.id.clear();
-            return Ok(json!(db.write(save, "Created")?));
+            return Ok(json!(capture_write(&db, save, "Created")?));
         }
         Overwrite { save } => {
-            check_capture(&db, &save)?;
             check(!save.id.is_empty(), "Save required")?;
-            return Ok(json!(db.write(save, "Overwrite")?));
+            return Ok(json!(capture_write(&db, save, "Overwrite")?));
         }
         Edit {
             id,
@@ -417,6 +639,7 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
         }
         Trash { id } => db.status(&id, "Trash")?,
         Recover { id } => db.status(&id, "Recover")?,
+        Bulk { action, targets } => return Ok(json!(db.bulk(&action, &targets)?)),
         Versions { id } => return Ok(json!(db.versions(&id)?)),
         Restored { id, updated } => db.status_checked(&id, "Restored", Some(updated))?,
         Full { id } => return Ok(json!(db.save(&id)?)),
@@ -492,6 +715,7 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
                 .identify(&s, index, attempt, start.elapsed().as_millis() as u64)));
         }
         Export { id, password } => {
+            let password = zeroize::Zeroizing::new(password);
             let mut s = db.save(&id)?;
             s.details.shot.clear();
             for i in &mut s.items {
@@ -510,6 +734,7 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             export_file(&bytes, "checkpoint")?;
         }
         Import { password } => {
+            let password = zeroize::Zeroizing::new(password);
             let path = rfd::FileDialog::new()
                 .add_filter("Checkpoint", &["checkpoint"])
                 .pick_file()
@@ -519,16 +744,19 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
                 .and_then(|f| f.take(security::SINGLE as u64 + 1).read_to_end(&mut data))
                 .map_err(|_| "Cannot read file")?;
             let save = security::import(data, &password)?;
-            *crate::PENDING.lock().map_err(|_| "Import unavailable")? = Some(save.clone());
+            *crate::PENDING.lock().map_err(|_| "Import unavailable")? = Some((now(), save.clone()));
             return Ok(json!(save));
         }
         Accept { token, project } => {
-            let mut s = crate::PENDING
+            let (at, mut s) = crate::PENDING
                 .lock()
                 .map_err(|_| "Import unavailable")?
                 .take()
                 .ok_or("Import expired")?;
-            check(s.id == token, "Import expired")?;
+            check(
+                s.id == token && (0..600000).contains(&now().saturating_sub(at)),
+                "Import expired",
+            )?;
             s.id.clear();
             s.project = project;
             return Ok(json!(db.write(s, "Imported")?));
@@ -574,11 +802,14 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
         Forget => forget(&db, "")?,
         Backup => crate::backup::snapshot(&db, false)?,
         Backups => return Ok(json!(crate::backup::list()?)),
-        Archive { password } => export_file(&crate::backup::export(&db, &password)?, "cpvault")?,
+        Archive { password } => export_file(
+            &crate::backup::export(&db, &zeroize::Zeroizing::new(password))?,
+            "cpvault",
+        )?,
         Inspect {
             password,
             scheduled,
-        } => return crate::backup::preview(&password, &scheduled),
+        } => return crate::backup::preview(&zeroize::Zeroizing::new(password), &scheduled),
         RecoverBackup { token } => crate::backup::recover(&db, &token)?,
         Diagnostics { export } => {
             let report = crate::scheduler::report(&db)?;
@@ -588,6 +819,8 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
             return Ok(report);
         }
         Schedule { project } => return crate::scheduler::state(&db, &db.find(&project)?),
+        Storage => return crate::backup::storage(&db),
+        OpenDataFolder => platform::open_data_folder()?,
         Removal => {
             return Ok(
                 json!({"backups":crate::backup::owned(&db,0,false)?,"projects":db.projects()?.len(),"saves":db.ids()?.len()}),
@@ -631,13 +864,30 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
                 sql(tx.execute_batch("DELETE FROM projects;"))?;
             }
             if has("settings") {
-                sql(tx.execute_batch("DELETE FROM vault WHERE id='prefs';"))?;
+                sql(tx.execute_batch("DELETE FROM vault WHERE id IN ('prefs','wallpaper');"))?;
+            }
+            if has("companion") || has("settings") {
+                forget(&db, "")?;
+            }
+            if has("diagnostics") {
+                sql(tx.execute_batch("DELETE FROM vault WHERE id='failures';"))?;
             }
             if has("history") {
                 sql(tx.execute_batch("DELETE FROM vault WHERE id LIKE 'chat%';"))?;
             }
             if has("all") {
                 sql(tx.execute_batch("DELETE FROM vault WHERE id NOT LIKE 'owned-%';"))?;
+            }
+            if has("checkpoints") || has("projects") {
+                sql(tx.execute_batch("DELETE FROM vault WHERE id='home-pins'"))?;
+            }
+            if has("projects") {
+                db.project(crate::model::Project {
+                    name: "Personal Workspace".into(),
+                    icon: "Layers".into(),
+                    color: "#108575".into(),
+                    ..Default::default()
+                })?;
             }
             sql(tx.commit())?;
             sql(db.0.execute_batch("VACUUM;"))?;
@@ -649,6 +899,35 @@ pub fn dispatch(app: tauri::AppHandle, r: Request) -> Res<Value> {
 #[cfg(test)]
 mod validation {
     use super::*;
+    #[test]
+    fn background_accepts_only_bounded_rasters() -> Res<()> {
+        assert!(local_image(b"<svg/>").is_err());
+        let mut png = std::io::Cursor::new(vec![]);
+        image::RgbImage::new(10, 12)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        assert!(local_image(&png.into_inner())?.starts_with("/9j/"));
+        Ok(())
+    }
+    #[test]
+    fn safe_replace() -> Res<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("save.checkpoint");
+        write_export(&path, b"before".as_slice(), false)?;
+        assert!(write_export(&path, b"bad".as_slice(), false).is_err());
+        struct Fault;
+        impl std::io::Read for Fault {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("full"))
+            }
+        }
+        assert!(write_export(&path, Fault, true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        write_export(&path, b"after".as_slice(), true)?;
+        assert_eq!(std::fs::read(path).unwrap(), b"after");
+        Ok(())
+    }
     #[test]
     fn screenshot_must_belong_to_selection() -> Res<()> {
         let db = Db::open(std::path::Path::new(":memory:"))?;

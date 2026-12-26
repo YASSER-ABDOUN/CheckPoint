@@ -32,21 +32,37 @@ import {
   findRows,
   loadRows,
   type RefRow,
-  refresh,
+  archive,
+  bulk,
+  current,
+  rolling,
   mutate,
   run,
   ask,
   newSave,
   visible,
   saveAction,
-  action,
   api,
 } from "./store";
 import { Loading, SymbolIcon, time, Empty, Glyph } from "./common";
-import { type Save, type Project } from "./model";
+import { type Save, type Project, hasTags } from "./model";
 import { t } from "./locale";
 import { Line } from "./Capture";
-const availability = new Map<string, boolean>();
+type Health = "Ready" | "Partial" | "Missing";
+const availability = new Map<string, Health>();
+function healthOf(rows: { ok: boolean }[]): Health {
+  if (!rows.length || !rows.some((x) => x.ok)) return "Missing";
+  return rows.every((x) => x.ok) ? "Ready" : "Partial";
+}
+function matchHealth(key: string, mode: string) {
+  const state = availability.get(key);
+  return (
+    mode === "All" ||
+    !state ||
+    Date.now() - (checkedAt.get(key) ?? 0) > 300000 ||
+    mode === state
+  );
+}
 const checkedAt = new Map<string, number>();
 function badge(s: Save) {
   return s.kind === "manual"
@@ -147,6 +163,7 @@ function Row({
   selected?: string;
 }) {
   const project = get().lib!.projects.find((p) => p.id === s.project);
+  const captured = s.details.captured || s.created || s.updated;
   const d = s.details,
     stale =
       Date.now() - (checkedAt.get(s.id + s.updated) ?? Date.now()) > 300000,
@@ -165,6 +182,7 @@ function Row({
       <input
         type="checkbox"
         aria-label={d.name}
+        disabled={s.details.protected && !s.deleted}
         checked={checked}
         onChange={mark}
       />
@@ -197,7 +215,7 @@ function Row({
           ))}
           {s.items.length}
         </span>
-        <small title={time(s.updated)}>{time(s.updated, true)}</small>
+        <small title={time(captured)}>{time(captured, true)}</small>
       </button>
       {ready === undefined && (
         <small
@@ -209,10 +227,10 @@ function Row({
       )}
       {ready !== undefined && (
         <span
-          title={t(ready ? "Ready" : "Needs attention")}
-          className={ready ? "success" : "warning"}
+          title={t(ready === "Missing" ? "Needs attention" : ready)}
+          className={ready === "Ready" ? "success" : "warning"}
         >
-          {ready ? <CheckCircle2 size={14} /> : "!"}
+          {ready === "Ready" ? <CheckCircle2 size={14} /> : "!"}
         </span>
       )}
       {!s.deleted ? (
@@ -233,23 +251,37 @@ function Row({
           <Menu s={s} />
         </>
       ) : (
-        <button onClick={() => run(() => saveAction(s, "Recover"))}>
-          {t("Recover")}
-        </button>
+        <>
+          <button onClick={() => run(() => saveAction(s, "Recover"))}>
+            {t("Recover")}
+          </button>
+          <button
+            className="danger"
+            disabled={d.protected}
+            title={t("Purge")}
+            onClick={() => run(() => bulk("Purge", [s]))}
+          >
+            <Trash2 />
+          </button>
+        </>
       )}
     </article>
   );
 }
 function Inspector({ s }: { s: Save }) {
   const [loaded, show] = useState<Save>(),
+    [maxRows, moreItems] = useState(60),
     [health, report] = useState<{ ok: boolean; msg: string }[]>();
   const [width, resize] = useState(
     Number(localStorage.getItem("inspection")) || 324,
   );
   const [issue, error] = useState(false);
+  const inspectTicket = useRef(0);
   useEffect(() => {
     let active = true;
+    inspectTicket.current++;
     error(false);
+    moreItems(60);
     show(undefined);
     report(undefined);
     void full(s)
@@ -309,7 +341,7 @@ function Inspector({ s }: { s: Save }) {
               <bdi>
                 {get().lib!.projects.find((p) => p.id === s.project)?.name}
               </bdi>{" "}
-              · <bdi>{time(s.updated)}</bdi>
+              · <bdi>{time(s.details.captured || s.created || s.updated)}</bdi>
             </p>
             {d.shot && (
               <img
@@ -326,14 +358,14 @@ function Inspector({ s }: { s: Save }) {
                   title={t("Run health check")}
                   onClick={() =>
                     run(async () => {
+                      const ticket = ++inspectTicket.current;
                       const list = await api<{ ok: boolean; msg: string }[]>(
                         "preview",
                         { id: s.id },
                       );
-                      availability.set(
-                        s.id + s.updated,
-                        list.every((v) => v.ok),
-                      );
+                      if (ticket !== inspectTicket.current) return;
+                      availability.set(s.id + s.updated, healthOf(list));
+                      checkedAt.set(s.id + s.updated, Date.now());
                       report(list);
                     })
                   }
@@ -388,7 +420,7 @@ function Inspector({ s }: { s: Save }) {
             <h3>
               {t("Resources")} · {loaded.items.length}
             </h3>
-            {loaded.items.slice(0, 60).map((i, n) => (
+            {loaded.items.slice(0, maxRows).map((i, n) => (
               <div key={n}>
                 <Line i={i} />
                 {health?.[n] && (
@@ -398,9 +430,9 @@ function Inspector({ s }: { s: Save }) {
                 )}
               </div>
             ))}
-            {loaded.items.length > 60 && (
-              <button onClick={() => modal("details", loaded)}>
-                {t("View details")}
+            {loaded.items.length > maxRows && (
+              <button onClick={() => moreItems((n) => n + 60)}>
+                {t("Load more")}
               </button>
             )}
           </>
@@ -439,7 +471,28 @@ export function Projects() {
             </button>
             <small>
               {p.archived ? t("Archived") : p.slots + " " + t("Slots")}
+              {!!p.auto && (
+                <>
+                  {" "}
+                  · {t("Auto save")} {p.auto} min
+                </>
+              )}
+              {lib.stats?.[p.id] && (
+                <>
+                  {" "}
+                  · {lib.stats[p.id][0]} {t("All Checkpoints")} ·{" "}
+                  {time(lib.stats[p.id][1])}
+                </>
+              )}
             </small>
+            {!p.archived && (
+              <button
+                title={t("Quick save")}
+                onClick={() => run(() => rolling("quick", p.id))}
+              >
+                <Zap />
+              </button>
+            )}
             <button
               title={t("Favorites")}
               onClick={() =>
@@ -470,13 +523,7 @@ export function Projects() {
                 !p.archived &&
                 lib.projects.filter((x) => !x.archived).length === 1
               }
-              onClick={() =>
-                run(() =>
-                  mutate("project", {
-                    project: { ...p, archived: !p.archived },
-                  }),
-                )
-              }
+              onClick={() => run(() => archive(p))}
             >
               {p.archived ? <ArchiveRestore /> : <Archive />}
             </button>
@@ -589,8 +636,13 @@ export function LibraryPage() {
     [rows, display] = useState<Save[]>([]),
     [progress, progressTo] = useState(0),
     [loading, setLoading] = useState(false);
+  const [quickProject, pickQuick] = useState(current().id);
+  const quick =
+    lib!.projects.find((v) => !v.archived && v.id === quickProject) ??
+    current();
   const cancel = useRef(0);
   useEffect(() => {
+    mark([]);
     if (!native) {
       if (page === "Timeline" && lib!.saves.length < (lib!.total ?? 0))
         void run(more);
@@ -630,10 +682,8 @@ export function LibraryPage() {
       clearTimeout(timer);
     };
   }, [lib, page, project, query, filter, sort, tag]);
-  const filtered = keys.filter(
-    ([id, ts]) =>
-      availabilityMode === "All" ||
-      availability.get(id + ts) === (availabilityMode === "Ready"),
+  const filtered = keys.filter(([id, ts]) =>
+    matchHealth(id + ts, availabilityMode),
   );
   useEffect(() => {
     if (!native) return;
@@ -660,6 +710,7 @@ export function LibraryPage() {
   }, [keys, limit, availabilityMode]);
   async function verify(mode: string) {
     if (mode === "All") {
+      mark([]);
       filterAvailability(mode);
       return;
     }
@@ -668,6 +719,7 @@ export function LibraryPage() {
     progressTo(0);
     let n = 0,
       done = 0;
+    mark([]);
     const targets: RefRow[] = native
       ? keys
       : saves.map((s) => [s.id, s.updated]);
@@ -678,10 +730,7 @@ export function LibraryPage() {
           const checks = await api<{ ok: boolean }[]>("preview", { id });
           if (token !== cancel.current) return;
           checkedAt.set(id + ts, Date.now());
-          availability.set(
-            id + ts,
-            checks.length > 0 && checks.every((i) => i.ok),
-          );
+          availability.set(id + ts, healthOf(checks));
         } catch {
           if (token !== cancel.current) return;
           availability.delete(id + ts);
@@ -713,12 +762,9 @@ export function LibraryPage() {
       )
         .filter(
           (s) =>
-            (availabilityMode === "All" ||
-              availability.get(s.id + s.updated) ===
-                (availabilityMode === "Ready")) &&
+            matchHealth(s.id + s.updated, availabilityMode) &&
             (page !== "Favorites" || s.details.favorite) &&
-            (!tag ||
-              s.details.tags.toLowerCase().includes(tag.toLowerCase())) &&
+            (!tag || hasTags(s.details.tags, tag)) &&
             (filter === "All types" ||
               s.kind === filter ||
               (filter === "Protected" && s.details.protected) ||
@@ -745,7 +791,8 @@ export function LibraryPage() {
               ? a.details.name.localeCompare(b.details.name)
               : sort === "Slot"
                 ? a.slot - b.slot
-                : b.updated - a.updated),
+                : (b.details.captured || b.created) -
+                  (a.details.captured || a.created)),
         );
   const slots =
     p &&
@@ -762,9 +809,34 @@ export function LibraryPage() {
         )
       : [];
   const focus = results.find((v) => v.id === selected) ?? results[0];
-  const batch = results.filter(
-    (v) => checked.includes(v.id) && !v.details.protected,
-  );
+  const trash = page === "Recently Deleted";
+  const eligible = results
+    .slice(0, home ? 12 : limit)
+    .filter((v) => trash || !v.details.protected);
+  const batch = eligible.filter((v) => checked.includes(v.id));
+  async function emptyTrash() {
+    const all: Save[] = [];
+    if (native) {
+      const ids = await findRows({ page: "Recently Deleted" });
+      for (let n = 0; n < ids.length; n += 80) {
+        const group = ids.slice(n, n + 80),
+          page = await loadRows(group);
+        if (
+          page.length !== group.length ||
+          page.some(
+            (s, i) =>
+              s.id !== group[i][0] || s.updated !== group[i][1] || !s.deleted,
+          )
+        )
+          throw "Refresh library";
+        all.push(...page);
+      }
+    } else all.push(...lib!.saves.filter((s) => s.deleted));
+    await bulk(
+      "Purge",
+      all.filter((s) => !s.details.protected),
+    );
+  }
   return (
     <div className={home ? "workbench home" : "workbench"}>
       <section className="scroll stack grow collection">
@@ -779,7 +851,24 @@ export function LibraryPage() {
           </h2>
           {home && (
             <>
-              <button className="surface" onClick={() => action("quick")}>
+              <select
+                className="quickProject"
+                aria-label={t("Quick save")}
+                value={quick.id}
+                onChange={(e) => pickQuick(e.target.value)}
+              >
+                {lib!.projects
+                  .filter((v) => !v.archived)
+                  .map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+              </select>
+              <button
+                className="surface"
+                onClick={() => run(() => rolling("quick", quick.id))}
+              >
                 <Zap />
                 {t("Quick save")}
               </button>
@@ -858,7 +947,10 @@ export function LibraryPage() {
               <select
                 aria-label={t("Project")}
                 value={project}
-                onChange={(e) => set({ project: e.target.value })}
+                onChange={(e) => {
+                  go("All Checkpoints", e.target.value);
+                  set({ query });
+                }}
               >
                 <option value="">{t("All projects")}</option>
                 {lib!.projects.map((p) => (
@@ -908,47 +1000,76 @@ export function LibraryPage() {
                   {t(checking ? "Working…" : "Availability")}
                 </option>
                 <option value="Ready">{t("Ready")}</option>
+                <option value="Partial">{t("Partial")}</option>
                 <option value="Missing">
                   {t("Missing or unsupported path")}
                 </option>
               </select>
             )}
             <input
+              aria-label={t("Tags")}
               placeholder={t("Tags")}
               value={tag}
               onChange={(e) => tags(e.target.value)}
             />
           </div>
         )}
+        {!home && (
+          <div className="row wrap">
+            {!!eligible.length && (
+              <button onClick={() => mark(eligible.map((v) => v.id))}>
+                {t("Select visible")} · {eligible.length}
+              </button>
+            )}
+            {(query ||
+              tag ||
+              filter !== "All types" ||
+              availabilityMode !== "All") && (
+              <button
+                onClick={() => {
+                  set({ query: "" });
+                  tags("");
+                  choose("All types");
+                  filterAvailability("All");
+                }}
+              >
+                {t("Clear filters")}
+              </button>
+            )}
+            {trash && (
+              <button className="danger" onClick={() => run(emptyTrash)}>
+                {t("Empty trash")}
+              </button>
+            )}
+          </div>
+        )}
         {batch.length > 0 && (
-          <div className="row">
+          <div className="row wrap">
             <button onClick={() => mark([])}>
               {t("Cancel")} · {batch.length}
             </button>
             <button
               onClick={() =>
-                run(async () => {
-                  if (
-                    !(await ask(
-                      t(page === "Recently Deleted" ? "Recover" : "Trash") +
-                        " · " +
-                        batch.length +
-                        "?",
-                    ))
-                  )
-                    return;
-                  try {
-                    for (const s of batch)
-                      await api(s.deleted ? "recover" : "trash", { id: s.id });
-                  } finally {
-                    mark([]);
-                    await refresh();
-                  }
-                })
+                run(() => bulk(trash ? "Recover" : "Trash", batch))
               }
             >
-              {t(page === "Recently Deleted" ? "Recover" : "Trash")}
+              {t(trash ? "Recover" : "Trash")}
             </button>
+            {trash && batch.some((v) => !v.details.protected) && (
+              <button
+                className="danger"
+                onClick={() =>
+                  run(() =>
+                    bulk(
+                      "Purge",
+                      batch.filter((v) => !v.details.protected),
+                    ),
+                  )
+                }
+              >
+                {t("Purge")}
+              </button>
+            )}
           </div>
         )}
         {loading && <Loading />}

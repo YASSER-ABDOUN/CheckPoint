@@ -1,5 +1,8 @@
 # macOS desktop preview
 
+For 0.3.1 validate the local folder action, Keychain access, Accessibility and workspace identity on both case-sensitive and standard volumes. These are source paths only until a native build passes.
+
+
 Apple Silicon and Intel are separate build targets. No macOS binary has been validated on this Windows host. Use Xcode command-line tools, stable Rust, Node 24 and an unlocked login Keychain in a disposable user account.
 
 ```sh

@@ -1,5 +1,12 @@
 # Checkpoint
 
+## After 0.3.1
+
+1. Validate upgrades, uninstall, rollback and real companion handoff on disposable Windows profiles. Verify placement on mixed-DPI monitors before a public build.
+2. Profile protected search on reference hardware and evaluate an encrypted incremental index for large collections. Resolve the Linux single-instance dependency transition. Validate native Linux and macOS builds.
+3. Evaluate optional recovery, templates and widgets independently. Cloud sync, accounts, Windows Hello, time tracking, other browsers, AI providers, mobile and automatic signed updates remain separate proposals. Keep saved IDs, platform adapters and provider consent boundaries intact.
+
+
 For 0.3.0, the [implementation report](IMPLEMENTATION_REPORT.md) and [feature matrix](CROSS_PLATFORM_STATUS.md) track what is built and tested. Native Linux and macOS compilation, packaging and interactive tests remain open. Prioritize cross-OS reference mapping, robust application matching, accessible interaction reviews and fresh upgrade installations.
 
 - [x] Foundation, project model, SQLite, protected local saves and independent slot histories

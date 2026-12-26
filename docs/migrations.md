@@ -1,5 +1,14 @@
 # Schema migration
 
+## Schema 4 in 0.3.1
+
+An immediate writer transaction rechecks user_version before changing tables. The existing scripts 001–003 are unchanged. A second read-only connection takes a consistent pre-upgrade SQLite copy with an integrity check. For schema 3 the name is checkpoint.before-v4-<uuid>.sqlite. Versions 1–2 retain the earlier before-v3 name. Empty databases receive their first project in the initialization transaction. A higher version or an unrecognized populated schema 0 fails closed.
+
+004 adds capture_order with a cascading owner reference. Backfill uses the last Overwrite event when available and falls back to creation time. A protected pin list permits Home to include older pins. No checkpoint files or slot numbers are moved. Local recovery accepts schemas 1–4 and uses additive import.
+
+For rollback close Checkpoint and its hosts, preserve the entire new profile separately, then restore the verified pre-upgrade copy in an isolated profile on the original account. Never open a schema 4 library with an older binary. Changes after that copy need separate export.
+
+
 The active file is %LOCALAPPDATA%\\app.checkpoint.local\\checkpoint.sqlite. Before first use, take a backup from your existing version. Keep the original and any matching sidecars together while the app and hosts are closed.
 
 Opening a fresh database runs 001.sql, 002.sql and 003.sql in version order. An existing schema 1 database receives 002.sql in a SQLite transaction. Version 2 adds the encrypted catalog and indexes for recent saves, version lookup and events. Project, preference and resource additions use Serde defaults. Older executable records lack verified publisher approval and require review. Older tabs lack trustworthy routing and need a fresh capture.
